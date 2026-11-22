@@ -61,8 +61,14 @@ const ENROLL_MIN_SCORE = 0.18;          // Calibrated score threshold for OV2640
 const ENROLL_MIN_FACE_PX = 25;          // Minimum face box dimension (px) for enrollment
 const VERIFY_CONFIDENCE_PRIMARY = 0.15; // Primary detection threshold for verification
 const VERIFY_CONFIDENCE_FALLBACK = 0.10;// Fallback for low-light verification
-const VERIFY_DISTANCE_THRESHOLD = 0.70; // Euclidean distance threshold for match (calibrated for hardware OV2640)
-const VERIFY_RELAXED_THRESHOLD = 0.80;  // Accepted for a marginal match, reported but not granted
+// Face match policy: a frame may unlock only when its similarity to the
+// enrolled template is >= 50%. Similarity is derived from the Euclidean
+// distance over the SAME range used to decide the match, so the number shown
+// on the TFT and the number the decision uses can never disagree.
+const VERIFY_MIN_SIMILARITY_PERCENT = 50; // hard floor for a granted match
+const VERIFY_SIMILARITY_FULL_DISTANCE = 0.80; // distance at which similarity reaches 0%
+const VERIFY_DISTANCE_THRESHOLD = VERIFY_SIMILARITY_FULL_DISTANCE * (1 - VERIFY_MIN_SIMILARITY_PERCENT / 100); // 0.60 -> 50%
+const VERIFY_RELAXED_THRESHOLD = 0.70;  // <50% but close: reported as marginal, retried, never granted
 
 // Keep each enrollment request self-contained. Cloud Run may route consecutive
 // frames to different instances, so an in-memory multi-request sample session
@@ -768,6 +774,16 @@ class FaceRecognitionService {
     return avg;
   }
 
+  /**
+   * Map a descriptor distance onto a 0..100% similarity, where
+   * VERIFY_SIMILARITY_FULL_DISTANCE (0.80) is 0% and distance 0 is 100%.
+   * The percentage shown to the user and the threshold check both use this.
+   */
+  _similarityFromDistance(distance) {
+    const similarity = 1 - (distance / VERIFY_SIMILARITY_FULL_DISTANCE);
+    return Math.max(0, Math.min(1, similarity));
+  }
+
   euclideanDistance(desc1, desc2) {
     if (!desc1 || !desc2 || desc1.length !== desc2.length) {
       throw new Error(`Descriptor length mismatch (${desc1?.length} vs ${desc2?.length})`);
@@ -876,13 +892,14 @@ class FaceRecognitionService {
    * Primary Face Verification Method
    * Compares incoming camera image against stored 128-d master embedding
    */
-  async verifyFace(userId, imageBuffer, threshold = VERIFY_DISTANCE_THRESHOLD) {
+  async verifyFace(userId, imageBuffer, threshold = VERIFY_MIN_SIMILARITY_PERCENT) {
+    // `threshold` is the MINIMUM SIMILARITY PERCENT required for a match (default 50).
     const startTime = Date.now();
     const timestamp = new Date().toISOString();
 
     console.log(`\n============================================================`);
     console.log(`🔍 [FACE-VERIFY-START] User ID: ${userId} | Time: ${timestamp}`);
-    console.log(`   Threshold: <= ${threshold} | Frame Buffer: ${imageBuffer?.length || 0} bytes`);
+    console.log(`   Similarity floor: >= ${threshold}% | Frame Buffer: ${imageBuffer?.length || 0} bytes`);
 
     try {
       // Step 1: Validate payload
@@ -937,15 +954,17 @@ class FaceRecognitionService {
       // Step 4: Euclidean distance vector calculation
       console.log(`⏳ [FACE-VERIFY-STEP 4/5] Calculating 128-d Euclidean distance against master template...`);
       const distance = this.euclideanDistance(storedFace.descriptor, detectionResult.descriptor);
-      const isMatch = distance <= threshold;
+      // Single source of truth: similarity on a 0..1.0 distance scale.
+      const similarity = this._similarityFromDistance(distance);
+      const similarityPercent = (similarity * 100).toFixed(1);
+      const minSimilarity = threshold;
+      const isMatch = similarity * 100 >= minSimilarity;
       const isMarginal = !isMatch && distance <= VERIFY_RELAXED_THRESHOLD;
-
-      // Confidence & similarity formulas
-      const confidence = Math.max(0, Math.min(1, 1 - (distance / (threshold * 2))));
-      const similarityPercent = Math.max(0, Math.min(100, (1 - (distance / (threshold * 1.5))) * 100)).toFixed(1);
+      const confidence = Math.max(0, Math.min(1, similarity));
 
       console.log(`📐 [FACE-VERIFY-STEP 4/5] Distance Calculation:`);
-      console.log(`   Euclidean Distance : ${distance.toFixed(4)} (Threshold: <= ${threshold})`);
+      console.log(`   Euclidean Distance : ${distance.toFixed(4)}`);
+      console.log(`   Similarity gate    : >= ${minSimilarity.toFixed(1)}% (distance <= ${(VERIFY_SIMILARITY_FULL_DISTANCE * (1 - minSimilarity / 100)).toFixed(3)})`);
       console.log(`   Calculated Match   : ${isMatch ? 'TRUE' : 'FALSE'}`);
       console.log(`   Marginal band      : ${isMarginal ? `YES (<= ${VERIFY_RELAXED_THRESHOLD})` : 'NO'}`);
       console.log(`   Similarity Score   : ${similarityPercent}%`);
@@ -978,7 +997,8 @@ class FaceRecognitionService {
         confidence,
         similarityPercent: parseFloat(similarityPercent),
         distance,
-        threshold,
+        threshold: minSimilarity, // similarity floor used for this decision (%)
+        distanceThreshold: VERIFY_SIMILARITY_FULL_DISTANCE * (1 - minSimilarity / 100),
         liveness: {
           isLive: liveness.isLive,
           score: liveness.score,

@@ -27,7 +27,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _isLoading = false;
   bool _isObscure = true;
   bool _isConfirmObscure = true;
-  String _selectedRole = 'user';
+  // Self-registration always creates a USER. Admins are created by an admin.
+  static const String _selectedRole = 'user';
 
   void _handleRegister() async {
     if (!_formKey.currentState!.validate()) {
@@ -262,53 +263,35 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ),
                           const SizedBox(height: 16),
 
-                          // Account Role Selection
-                          const Text(
-                            'ACCOUNT ROLE',
-                            style: TextStyle(
-                              color: AppColors.textSecondary,
-                              fontSize: 10,
-                              letterSpacing: 1.5,
-                              fontWeight: FontWeight.bold,
+                          // Account Role is always USER at self-registration.
+                          // Admin accounts are created by an existing admin only,
+                          // so no role choice is offered here.
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: AppColors.neonCyan.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                  color: AppColors.neonCyan.withOpacity(0.4)),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: ChoiceChip(
-                                  label: const Text('USER'),
-                                  selected: _selectedRole == 'user',
-                                  selectedColor: AppColors.neonCyan.withOpacity(0.2),
-                                  labelStyle: TextStyle(
-                                    color: _selectedRole == 'user'
-                                        ? AppColors.neonCyan
-                                        : AppColors.textSecondary,
+                            child: const Row(
+                              children: [
+                                Icon(Icons.person_outline,
+                                    size: 16, color: AppColors.neonCyan),
+                                SizedBox(width: 8),
+                                Text(
+                                  'ACCOUNT TYPE: USER',
+                                  style: TextStyle(
+                                    color: AppColors.neonCyan,
+                                    fontSize: 11,
+                                    letterSpacing: 1.2,
                                     fontWeight: FontWeight.bold,
                                   ),
-                                  onSelected: (val) {
-                                    if (val) setState(() => _selectedRole = 'user');
-                                  },
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: ChoiceChip(
-                                  label: const Text('ADMIN'),
-                                  selected: _selectedRole == 'admin',
-                                  selectedColor: AppColors.neonPurple.withOpacity(0.2),
-                                  labelStyle: TextStyle(
-                                    color: _selectedRole == 'admin'
-                                        ? AppColors.neonPurple
-                                        : AppColors.textSecondary,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                  onSelected: (val) {
-                                    if (val) setState(() => _selectedRole = 'admin');
-                                  },
-                                ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 16),
 

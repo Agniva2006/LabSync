@@ -40,7 +40,10 @@ router.post('/register', authLimiter, validateRequest(schemas.register), async (
     // Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
     const userId = await allocateUserId();
-    const assignedRole = (role || 'user').toLowerCase() === 'admin' ? 'admin' : 'user';
+    // Public self-registration ALWAYS creates a normal user. Elevating to admin
+    // from an unauthenticated form let anyone grant themselves full access.
+    // Admin accounts are provisioned by an existing admin (POST /api/admin/users).
+    const assignedRole = 'user';
 
     // Save to USERS sheet
     // Columns: userId | username | email | password | role | department | authorized_rooms | fingerprintId | faceDescriptor | faceStatus
