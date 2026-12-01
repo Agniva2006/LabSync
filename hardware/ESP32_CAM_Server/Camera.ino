@@ -68,6 +68,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include "esp_heap_caps.h"
+#include "esp_system.h"
 
 // ============================================================
 // WIFI SETTINGS
@@ -83,7 +85,7 @@ const char *WIFI_PASSWORD = "4064097a"; // REQUIRED: must match Main ESP32
 // The camera will POST its current DHCP IP to the backend.
 // ============================================================
 
-const char *SERVER_URL = "xyz";
+const char *SERVER_URL = "https://labsync-460952407297.asia-south1.run.app";
 const char *ROOM_ID = "ROOM-001";
 
 // Optional. Invalid SERVER_URL values are skipped.
@@ -124,7 +126,7 @@ bool mdnsRunning = false;
 // ============================================================
 
 #define CAMERA_RESOLUTION FRAMESIZE_QVGA
-#define CAMERA_JPEG_QUALITY 12
+#define CAMERA_JPEG_QUALITY 16 // Bounded stream frames; larger value means stronger JPEG compression.
 
 // ============================================================
 // AI THINKER ESP32-CAM PIN DEFINITIONS
@@ -206,6 +208,19 @@ std::atomic<bool> streamClientActive{false};
 std::atomic<uint32_t> cameraStreamGeneration{0};
 constexpr uint32_t MJPEG_FRAME_INTERVAL_MS = 80; // Upper pacing target, not a measured FPS.
 
+// Main ESP32 sends a UDP lease while its preview session is open.
+std::atomic<uint32_t> cameraLastLease{0};
+std::atomic<uint32_t> cameraLastFrame{0};
+std::atomic<bool> cameraSleepPending{false};
+constexpr uint32_t CAMERA_IDLE_TIMEOUT_MS = 25000;
+constexpr size_t MAX_STREAM_JPEG_BYTES = 16000;
+TaskHandle_t cameraRegistrationTask = nullptr;
+std::atomic<bool> cameraRegistrationRequested{false};
+uint32_t lastCameraReconnect = 0;
+void processCameraLease();
+void maintainCameraStandby();
+void cameraRegistrationWorker(void *parameter);
+
 class CameraGuard {
 public:
   explicit CameraGuard(uint32_t timeoutMs = 7000)
@@ -221,51 +236,66 @@ bool startStreamServer();
 
 esp_err_t streamHandler(httpd_req_t *req) {
   if (!cameraEnabled.load() || streamStopRequested.load()) {
-    httpd_resp_set_status(req, "503 Service Unavailable");
-    return sendText(req, "CAMERA_SLEEP");
+    CameraGuard guard(1200);
+    if (!guard.locked()) { httpd_resp_set_status(req, "503 Service Unavailable"); return sendText(req, "CAMERA_BUSY"); }
+    if (!initializeCamera()) { httpd_resp_set_status(req, "500 Internal Server Error"); return sendText(req, "CAMERA_INIT_FAILED"); }
+    camera_fb_t *first = esp_camera_fb_get();
+    if (!first) { sleepCamera(); httpd_resp_set_status(req, "500 Internal Server Error"); return sendText(req, "CAMERA_FRAME_FAILED"); }
+    esp_camera_fb_return(first);
+    cameraEnabled.store(true); streamStopRequested.store(false); cameraSleepPending.store(false);
+    cameraLastLease.store(millis()); cameraLastFrame.store(millis());
   }
+  uint8_t *copy = static_cast<uint8_t *>(heap_caps_malloc(MAX_STREAM_JPEG_BYTES,
+      psramFound() ? MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT : MALLOC_CAP_8BIT));
+  if (!copy) { httpd_resp_set_status(req, "503 Service Unavailable"); return sendText(req, "STREAM_MEMORY_LOW"); }
   streamClientActive.store(true);
   const uint32_t generation = cameraStreamGeneration.load();
   httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=LabSyncFrameBoundary");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   esp_err_t result = ESP_OK;
-  uint32_t frames = 0, statsAt = millis();
-  while (cameraEnabled.load() && !streamStopRequested.load() &&
-         generation == cameraStreamGeneration.load() && WiFi.status() == WL_CONNECTED) {
-    const uint32_t startedAt = millis();
+  uint32_t frames = 0, statsAt = millis(), lastValid = millis();
+  while (cameraEnabled.load() && !streamStopRequested.load() && generation == cameraStreamGeneration.load() &&
+         WiFi.status() == WL_CONNECTED) {
+    const uint32_t started = millis();
+    size_t length = 0;
     {
-      CameraGuard guard;
+      CameraGuard guard(1200);
       if (!guard.locked()) { result = ESP_ERR_TIMEOUT; break; }
-      if (!cameraEnabled.load() || streamStopRequested.load() ||
-          generation != cameraStreamGeneration.load()) break;
+      if (!cameraEnabled.load() || generation != cameraStreamGeneration.load()) break;
       camera_fb_t *frame = esp_camera_fb_get();
-      if (!frame) { result = ESP_FAIL; Serial.println("[MJPEG] Frame acquisition failed"); break; }
+      if (!frame) { result = ESP_FAIL; cameraSleepPending.store(true); break; }
+      if (frame->len <= MAX_STREAM_JPEG_BYTES && frame->len >= 4) {
+        length = frame->len; memcpy(copy, frame->buf, length);
+        cameraLastFrame.store(millis()); lastValid = millis();
+      } else {
+        // Drop intact oversized JPEG and ask sensor for stronger compression.
+        sensor_t *sensor = esp_camera_sensor_get();
+        if (sensor && sensor->status.quality < 40) sensor->set_quality(sensor, sensor->status.quality + 2);
+      }
+      esp_camera_fb_return(frame);
+    } // Camera mutex released BEFORE slow socket transmission.
+    if (length) {
       char part[128];
       const int count = snprintf(part, sizeof(part),
-          "\r\n--LabSyncFrameBoundary\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
-          static_cast<unsigned>(frame->len));
+          "\r\n--LabSyncFrameBoundary\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", unsigned(length));
       result = httpd_resp_send_chunk(req, part, count);
-      if (result == ESP_OK)
-        result = httpd_resp_send_chunk(req, reinterpret_cast<const char *>(frame->buf), frame->len);
-      esp_camera_fb_return(frame); // Also returned on send failure.
+      if (result == ESP_OK) result = httpd_resp_send_chunk(req, reinterpret_cast<const char *>(copy), length);
+      if (result != ESP_OK) break;
+      ++frames;
     }
-    if (result != ESP_OK) break;
-    ++frames;
+    if (uint32_t(millis() - lastValid) >= 6000) { result = ESP_FAIL; cameraSleepPending.store(true); break; }
     const uint32_t now = millis();
-    if (now - statsAt >= 5000) {
-      Serial.printf("[MJPEG] send=%.1f fps last-frame=%lu ms RSSI=%d heap=%u\n",
-                    frames * 1000.0f / (now - statsAt), now - startedAt,
-                    WiFi.RSSI(), ESP.getFreeHeap());
-      frames = 0;
-      statsAt = now;
+    if (uint32_t(now - statsAt) >= 5000) {
+      Serial.printf("[MJPEG] send=%.1f fps heap=%u\n", frames * 1000.0f / (now - statsAt), ESP.getFreeHeap());
+      statsAt = now; frames = 0;
     }
-    const uint32_t elapsed = millis() - startedAt;
-    if (elapsed < MJPEG_FRAME_INTERVAL_MS) vTaskDelay(pdMS_TO_TICKS(MJPEG_FRAME_INTERVAL_MS - elapsed));
-    else taskYIELD();
+    const uint32_t elapsed = millis() - started;
+    vTaskDelay(pdMS_TO_TICKS(elapsed < MJPEG_FRAME_INTERVAL_MS ? MJPEG_FRAME_INTERVAL_MS - elapsed : 1));
   }
+  free(copy);
   if (result == ESP_OK) httpd_resp_send_chunk(req, nullptr, 0);
-  else Serial.printf("[MJPEG] Send ended: %s (0x%X)\n", esp_err_to_name(result), result);
+  else Serial.printf("[MJPEG] Session ended: %s\n", esp_err_to_name(result));
   streamClientActive.store(false);
   return result;
 }
@@ -573,6 +603,7 @@ void sleepCamera()
   Serial.println("Putting OV2640 into low-power standby...");
 
   cameraEnabled = false;
+  digitalWrite(FLASH_LED_PIN, LOW);
 
   if (cameraInitialized)
   {
@@ -626,6 +657,8 @@ esp_err_t startHandler(httpd_req_t *req)
     return sendText(req, "CAMERA_BUSY");
   }
   streamStopRequested.store(false);
+  cameraLastLease.store(millis());
+  cameraSleepPending.store(false);
   Serial.println("Received /start");
   const unsigned long startedAt = millis();
 
@@ -653,6 +686,8 @@ esp_err_t startHandler(httpd_req_t *req)
   }
   esp_camera_fb_return(firstFrame);
   cameraEnabled = true;
+  cameraLastLease.store(millis());
+  cameraLastFrame.store(millis());
 
   Serial.printf("Camera ACTIVE, wake took %lu ms\n", millis() - startedAt);
   return sendText(req, "CAMERA_ON");
@@ -667,12 +702,14 @@ esp_err_t stopHandler(httpd_req_t *req) {
   cameraStreamGeneration.fetch_add(1);
   streamStopRequested.store(true);
   cameraEnabled.store(false);
-  CameraGuard guard;
+  cameraSleepPending.store(true);
+  CameraGuard guard(1200);
   if (!guard.locked()) {
     httpd_resp_set_status(req, "503 Service Unavailable");
     return sendText(req, "CAMERA_BUSY");
   }
   sleepCamera();
+  cameraSleepPending.store(false);
   return sendText(req, "CAMERA_SLEEP");
 }
 
@@ -682,7 +719,8 @@ esp_err_t stopHandler(httpd_req_t *req) {
 
 esp_err_t statusHandler(httpd_req_t *req)
 {
-  if (cameraEnabled && cameraInitialized)
+  if (cameraEnabled && cameraInitialized && !cameraSleepPending.load() &&
+      uint32_t(millis() - cameraLastFrame.load()) < CAMERA_IDLE_TIMEOUT_MS)
   {
     return sendText(
         req,
@@ -698,73 +736,29 @@ esp_err_t statusHandler(httpd_req_t *req)
 // CAPTURE HANDLER
 // ============================================================
 
-esp_err_t captureHandler(httpd_req_t *req)
-{
-  CameraGuard guard;
-  if (!guard.locked()) {
-    httpd_resp_set_status(req, "503 Service Unavailable");
-    return sendText(req, "CAMERA_BUSY");
-  }
-  const uint32_t captureStartedAt = millis();
-  // /capture also works without a preceding /start.
-  if (!cameraInitialized || !cameraEnabled)
+esp_err_t captureHandler(httpd_req_t *req) {
+  uint8_t *copy = nullptr; size_t length = 0;
   {
-    Serial.println("Auto-waking OV2640 for capture...");
-    if (!initializeCamera())
-    {
-      httpd_resp_set_status(req, "500 Internal Server Error");
-      return sendText(req, "CAMERA_INIT_FAILED");
+    CameraGuard guard(1200);
+    if (!guard.locked()) { httpd_resp_set_status(req, "503 Service Unavailable"); return sendText(req, "CAMERA_BUSY"); }
+    if ((!cameraInitialized.load() || !cameraEnabled.load()) && !initializeCamera()) {
+      httpd_resp_set_status(req, "500 Internal Server Error"); return sendText(req, "CAMERA_INIT_FAILED");
     }
+    camera_fb_t *frame = esp_camera_fb_get();
+    if (!frame) { sleepCamera(); httpd_resp_set_status(req, "500 Internal Server Error"); return sendText(req, "CAMERA_FRAME_FAILED"); }
+    length = frame->len;
+    copy = static_cast<uint8_t *>(heap_caps_malloc(length, psramFound() ? MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT : MALLOC_CAP_8BIT));
+    if (copy) memcpy(copy, frame->buf, length);
+    esp_camera_fb_return(frame);
+    cameraEnabled.store(true); cameraLastLease.store(millis()); cameraLastFrame.store(millis());
+    streamStopRequested.store(false);
   }
-
-  camera_fb_t *frame = esp_camera_fb_get();
-  if (frame == nullptr)
-  {
-    Serial.println("Camera frame acquisition failed");
-    sleepCamera();
-    httpd_resp_set_status(req, "500 Internal Server Error");
-    return sendText(req, "CAMERA_FRAME_FAILED");
-  }
-  cameraEnabled = true;
-
-  Serial.printf(
-      "JPEG captured: %u bytes\n",
-      static_cast<unsigned int>(frame->len));
-
-  httpd_resp_set_type(
-      req,
-      "image/jpeg");
-
-  // Retained from the original uploaded code.
-  httpd_resp_set_hdr(
-      req,
-      "Content-Disposition",
-      "inline; filename=capture.jpg");
-
-  httpd_resp_set_hdr(
-      req,
-      "Cache-Control",
-      "no-store, no-cache, must-revalidate");
-
-  httpd_resp_set_hdr(
-      req,
-      "Pragma",
-      "no-cache");
-
-  httpd_resp_set_hdr(
-      req,
-      "Access-Control-Allow-Origin",
-      "*");
-
-  esp_err_t res = httpd_resp_send(
-      req,
-      reinterpret_cast<const char *>(frame->buf),
-      frame->len);
-
-  esp_camera_fb_return(frame);
-  if (res != ESP_OK) Serial.printf("[CAPTURE] Send failed: %s\n", esp_err_to_name(res));
-  Serial.printf("[CAPTURE] Capture/send took %lu ms\n", millis() - captureStartedAt);
-  return res;
+  if (!copy) { httpd_resp_set_status(req, "503 Service Unavailable"); return sendText(req, "CAPTURE_MEMORY_LOW"); }
+  httpd_resp_set_type(req, "image/jpeg");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  const esp_err_t result = httpd_resp_send(req, reinterpret_cast<const char *>(copy), length);
+  free(copy); return result;
 }
 
 // ============================================================
@@ -920,7 +914,8 @@ void registerCameraWithBackend()
   int httpCode = -1;
 
   HTTPClient http;
-  http.setTimeout(6000);
+  http.setConnectTimeout(3000);
+  http.setTimeout(5000);
 
   if (registerUrl.startsWith("https://"))
   {
@@ -928,6 +923,7 @@ void registerCameraWithBackend()
 
     // Temporary development mode: TLS certificate is not verified.
     secureClient.setInsecure();
+    secureClient.setHandshakeTimeout(5);
 
     if (http.begin(secureClient, registerUrl))
     {
@@ -1013,230 +1009,105 @@ bool startMDNS()
 // WIFI
 // ============================================================
 
-void connectWiFi()
-{
-  if (WiFi.status() == WL_CONNECTED)
-  {
-    return;
-  }
-
-  WiFi.mode(WIFI_STA);
-
-  // Full WiFi during connection.
-  WiFi.setSleep(false);
-
-  WiFi.begin(
-      WIFI_SSID,
-      WIFI_PASSWORD);
-
-  Serial.print("Connecting to WiFi: ");
-  Serial.println(WIFI_SSID);
-  Serial.print("Connecting");
-
-  int attempts = 0;
-
-  while (
-      WiFi.status() != WL_CONNECTED &&
-      attempts < 60)
-  {
-    delay(500);
-    Serial.print('.');
-    attempts++;
-  }
-
-  Serial.println();
-
-  if (WiFi.status() == WL_CONNECTED)
-  {
-    espcam_ip = WiFi.localIP().toString();
-
-    Serial.println("WiFi connected");
-    Serial.print("Current DHCP IP: ");
-    Serial.println(espcam_ip);
-
-    Serial.print("Capture URL: http://");
-    Serial.print(espcam_ip);
-    Serial.println("/capture");
-
-    // Restart UDP socket for the current network connection.
-    startUDP();
-
-    // Original discovery announcement immediately after connection.
-    broadcastCameraIP();
-
-    // Apply the configured WiFi idle mode when the sensor sleeps.
-    if (!cameraEnabled)
-    {
-      WiFi.setSleep(ENABLE_IDLE_WIFI_MODEM_SLEEP);
-    }
-  }
-  else
-  {
-    Serial.println("WiFi connection failed");
-  }
+void connectWiFi() {
+  WiFi.mode(WIFI_STA); WiFi.setSleep(false);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastCameraReconnect = millis();
+  Serial.println("[WIFI] Connection requested; local startup continues");
 }
 
 // ============================================================
 // SETUP
 // ============================================================
 
-void setup()
-{
-  Serial.begin(115200);
-  cameraMutex = xSemaphoreCreateMutex();
-  if (!cameraMutex) {
-    Serial.println("FATAL: Camera mutex allocation failed");
-    while (true) delay(1000);
+void processCameraLease() {
+  if (!udpStarted) return;
+  for (unsigned count = 0; count < 4 && udp.parsePacket() > 0; ++count) {
+    char packet[100];
+    const int length = udp.read(packet, sizeof(packet) - 1);
+    if (length < 1) continue;
+    packet[length] = '\0';
+    if (String(packet) == "espcam_keepalive=" + String(ROOM_ID)) cameraLastLease.store(millis());
   }
-
-  delay(500);
-
-  Serial.println();
-  Serial.println("===================================");
-  Serial.println("LabSync ESP32-CAM LOW POWER");
-  Serial.println("320 x 240 + UDP + mDNS + Backend");
-  Serial.println("===================================");
-
-  // ==========================================================
-  // CAMERA STARTS POWERED DOWN
-  // ==========================================================
-
-  pinMode(PWDN_GPIO_NUM, OUTPUT);
-  digitalWrite(PWDN_GPIO_NUM, HIGH);
-
-  pinMode(FLASH_LED_PIN, OUTPUT);
-  digitalWrite(FLASH_LED_PIN, LOW);
-
-  cameraEnabled = false;
-  cameraInitialized = false;
-
-  // Camera is intentionally NOT initialized during setup.
-
-  // ==========================================================
-  // WIFI
-  // ==========================================================
-
-  connectWiFi();
-
-  // ==========================================================
-  // MDNS
-  // ==========================================================
-
-  if (WiFi.status() == WL_CONNECTED)
-  {
-    startMDNS();
-  }
-
-  // ==========================================================
-  // HTTP SERVER
-  // ==========================================================
-
-  if (!startHttpServer() || !startStreamServer())
-  {
-    Serial.println("FATAL: HTTP server failed");
-
-    while (true)
-    {
-      delay(1000);
-    }
-  }
-
-  // Camera sleeps; WiFi remains reachable for HTTP wake commands.
-  if (WiFi.status() == WL_CONNECTED)
-  {
-    WiFi.setSleep(ENABLE_IDLE_WIFI_MODEM_SLEEP);
-  }
-
-  Serial.println();
-  Serial.println("ESP32-CAM READY");
-  Serial.println("Camera sensor: SLEEP");
-  Serial.println("Resolution: 320 x 240");
-  Serial.println(ENABLE_IDLE_WIFI_MODEM_SLEEP
-                     ? "WiFi: modem sleep enabled"
-                     : "WiFi: continuously reachable (modem sleep disabled)");
-  Serial.println("UDP discovery: ACTIVE");
-  Serial.println("HTTP server: ACTIVE");
-  Serial.println("mDNS: esp32cam.local");
-
-  // Start the HTTP listener BEFORE optional backend traffic.
-  broadcastCameraIP();
-  registerCameraWithBackend();
-  lastDynamicIpRegister = millis();
 }
 
-// ============================================================
-// LOOP
-// ============================================================
+void maintainCameraStandby() {
+  if (cameraEnabled.load() && (WiFi.status() != WL_CONNECTED ||
+      uint32_t(millis() - cameraLastLease.load()) >= CAMERA_IDLE_TIMEOUT_MS)) {
+    cameraSleepPending.store(true);
+  }
+  if (!cameraSleepPending.load()) return;
+  streamStopRequested.store(true); cameraEnabled.store(false);
+  cameraStreamGeneration.fetch_add(1);
+  CameraGuard guard(30);
+  if (guard.locked()) {
+    sleepCamera(); cameraSleepPending.store(false);
+    Serial.println("[CAM] Standby: stop request, lost client lease, or capture failure");
+  }
+}
 
-void loop()
-{
-  // ==========================================================
-  // WIFI RECONNECT
-  // ==========================================================
-
-  if (WiFi.status() != WL_CONNECTED)
-  {
-    Serial.println("WiFi disconnected");
-
-    if (udpStarted)
-    {
-      udp.stop();
-      udpStarted = false;
-    }
-
-    if (mdnsRunning)
-    {
-      MDNS.end();
-      mdnsRunning = false;
-    }
-
-    WiFi.disconnect();
-
-    connectWiFi();
-
-    if (WiFi.status() == WL_CONNECTED)
-    {
-      startMDNS();
-
-      espcam_ip = WiFi.localIP().toString();
-
-      Serial.print("Reconnected IP: ");
-      Serial.println(espcam_ip);
-
-      // Re-announce through original UDP discovery.
-      broadcastCameraIP();
-
-      // Re-register current IP with backend.
+void cameraRegistrationWorker(void *parameter) {
+  (void)parameter;
+  for (;;) {
+    if (cameraRegistrationRequested.exchange(false) && WiFi.status() == WL_CONNECTED)
       registerCameraWithBackend();
-      lastDynamicIpRegister = millis();
+    delay(200);
+  }
+}
+
+void setup() {
+  pinMode(PWDN_GPIO_NUM, OUTPUT); digitalWrite(PWDN_GPIO_NUM, HIGH);
+  pinMode(FLASH_LED_PIN, OUTPUT); digitalWrite(FLASH_LED_PIN, LOW);
+  Serial.begin(115200); delay(700);
+  Serial.printf("[BOOT] ESP32-CAM reset reason=%d heap=%u\n", int(esp_reset_reason()), ESP.getFreeHeap());
+  cameraMutex = xSemaphoreCreateMutex();
+  if (!cameraMutex) { Serial.println("[FAULT] Camera mutex; retrying via restart"); delay(3000); ESP.restart(); }
+  cameraEnabled.store(false); cameraInitialized.store(false);
+  WiFi.mode(WIFI_STA);
+  bool serversReady = false;
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    if (startHttpServer() && startStreamServer()) { serversReady = true; break; }
+    delay(300);
+  }
+  if (!serversReady) { Serial.println("[FAULT] HTTP startup; restarting"); delay(3000); ESP.restart(); }
+  connectWiFi();
+  // The registration task is optional; local camera service must remain usable.
+  if (xTaskCreate(cameraRegistrationWorker, "camRegister", 8192, nullptr, 1, &cameraRegistrationTask) != pdPASS) {
+    cameraRegistrationTask = nullptr; Serial.println("[WARN] Registration worker unavailable; local discovery still active");
+  }
+  Serial.println("[BOOT] Local services started; camera sensor asleep");
+}
+
+void loop() {
+  const uint32_t now = millis();
+  static bool wasConnected = false;
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  if (!connected) {
+    if (wasConnected) {
+      if (udpStarted) { udp.stop(); udpStarted = false; }
+      if (mdnsRunning) { MDNS.end(); mdnsRunning = false; }
+      Serial.println("[WIFI] Disconnected");
+    }
+    if (uint32_t(now - lastCameraReconnect) >= 5000) {
+      lastCameraReconnect = now; WiFi.disconnect(); WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+  } else {
+    if (!wasConnected) {
+      espcam_ip = WiFi.localIP().toString(); startUDP(); startMDNS(); broadcastCameraIP();
+      cameraRegistrationRequested.store(true); lastDynamicIpRegister = now;
+      Serial.println("[WIFI] Camera connected: " + espcam_ip);
+    }
+    processCameraLease();
+    if (uint32_t(now - lastBroadcast) >= BROADCAST_INTERVAL) { lastBroadcast = now; broadcastCameraIP(); }
+    if (uint32_t(now - lastDynamicIpRegister) >= DYNAMIC_IP_REFRESH_INTERVAL_MS) {
+      lastDynamicIpRegister = now; cameraRegistrationRequested.store(true);
     }
   }
-  else
-  {
-    // ========================================================
-    // ORIGINAL UDP BROADCAST EVERY SECOND
-    // ========================================================
+  wasConnected = connected;
+  maintainCameraStandby();
+  delay(30);
+}
 
-    if (millis() - lastBroadcast >= BROADCAST_INTERVAL)
-    {
-      lastBroadcast = millis();
-
-      broadcastCameraIP();
-    }
-
-    // ========================================================
-    // BACKEND IP REFRESH EVERY 60 SECONDS
-    // ========================================================
-
-    if (
-        millis() - lastDynamicIpRegister >=
-        DYNAMIC_IP_REFRESH_INTERVAL_MS)
-    {
-      lastDynamicIpRegister = millis();
-
-      registerCameraWithBackend();
-    }
-  }
 
   // Nothing continuously captures here.
   // Camera hardware remains powered down until /start or /capture.
