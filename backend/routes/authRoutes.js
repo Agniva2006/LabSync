@@ -6,6 +6,8 @@ const { JWT_SECRET } = require('../middleware/authMiddleware');
 const { validateRequest, schemas } = require('../middleware/validationMiddleware');
 const { getSheetData, appendRow, findRowIndex, updateRow, allocateUserId } = require('../services/sheetsService');
 const { createNotification } = require('../services/notificationService');
+const otpService = require('../services/otpService');
+const { sendOtpEmail } = require('../services/emailService');
 const rateLimit = require('express-rate-limit');
 
 // ==================== RATE LIMITER ====================
@@ -21,6 +23,10 @@ const authLimiter = rateLimit({
 router.post('/register', authLimiter, validateRequest(schemas.register), async (req, res) => {
   try {
     const { name, email, password, department, role } = req.body;
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!(await otpService.hasVerifiedRegistration(normalizedEmail))) {
+      return res.status(403).json({ success: false, message: 'Verify your email with a code before creating an account.' });
+    }
     
     // Check duplicate email
     const users = await getSheetData('USERS');
@@ -61,6 +67,10 @@ router.post('/register', authLimiter, validateRequest(schemas.register), async (
     ]);
     if (!savedUser?.success) {
       return res.status(503).json({ success: false, message: 'Could not save the new user to Google Sheets. Please retry.' });
+    }
+    const verificationConsumed = await otpService.consumeRegistrationVerification(normalizedEmail);
+    if (!verificationConsumed.success) {
+      console.error(`[OTP] Account ${userId} was saved but its verification record could not be consumed.`);
     }
 
     // Issue JWT with assignedRole
@@ -271,70 +281,76 @@ router.get('/me', async (req, res) => {
   }
 });
 
-// In-memory OTP Store (email -> { otp, expiresAt })
-const otpStore = new Map();
-
 // ==================== POST /api/auth/send-otp ====================
 router.post('/send-otp', authLimiter, async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ success: false, message: 'Email is required' });
+    const { email, purpose = 'login' } = req.body;
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
+    }
+    if (!['login', 'register'].includes(purpose)) {
+      return res.status(400).json({ success: false, message: 'Invalid OTP purpose' });
     }
 
     const users = await getSheetData('USERS');
-    const user = users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
-    if (!user) {
+    const user = users.find(u => (u.email || '').trim().toLowerCase() === normalizedEmail);
+    if (purpose === 'login' && !user) {
       return res.status(404).json({ success: false, message: 'No registered account found with this email' });
     }
+    if (purpose === 'register' && user) {
+      return res.status(409).json({ success: false, message: 'Email already registered. Please sign in instead.' });
+    }
 
-    // Generate random 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutes validity
-
-    otpStore.set(email.toLowerCase(), { otp, expiresAt });
-
-    console.log(`\n📧 OTP GENERATED for ${email}: ${otp} (Expires in 5 minutes)`);
+    const issued = await otpService.issueCode(normalizedEmail, purpose);
+    try {
+      await sendOtpEmail(normalizedEmail, issued.code, purpose);
+    } catch (deliveryError) {
+      await otpService.failDelivery(normalizedEmail, purpose).catch(error => {
+        console.error(`[OTP] Could not mark undelivered code: ${error.message}`);
+      });
+      console.error(`[OTP] Delivery failed for ${normalizedEmail}: ${deliveryError.message}`);
+      return res.status(503).json({
+        success: false,
+        message: deliveryError.message,
+      });
+    }
 
     res.json({
       success: true,
-      message: `OTP sent to ${email}`,
-      otpDebug: otp, // Returned for UI convenience/testing
+      message: purpose === 'register' ? 'Verification code sent to your email.' : 'Sign-in code sent to your email.',
+      expiresInSeconds: 300,
     });
   } catch (error) {
-    console.error('❌ Error sending OTP:', error);
-    res.status(500).json({ success: false, message: 'Failed to send OTP' });
+    console.error('❌ Error issuing OTP:', error);
+    res.status(503).json({ success: false, message: 'OTP service is temporarily unavailable.' });
   }
 });
 
 // ==================== POST /api/auth/verify-otp ====================
 router.post('/verify-otp', authLimiter, async (req, res) => {
   try {
-    const { email, otp } = req.body;
-    if (!email || !otp) {
+    const { email, otp, purpose = 'login' } = req.body;
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || !/^\d{6}$/.test(String(otp || '').trim())) {
       return res.status(400).json({ success: false, message: 'Email and OTP are required' });
     }
-
-    const record = otpStore.get(email.toLowerCase());
-    if (!record) {
-      return res.status(400).json({ success: false, message: 'No OTP requested for this email. Please request a new OTP.' });
+    if (!['login', 'register'].includes(purpose)) {
+      return res.status(400).json({ success: false, message: 'Invalid OTP purpose' });
     }
 
-    if (Date.now() > record.expiresAt) {
-      otpStore.delete(email.toLowerCase());
-      return res.status(400).json({ success: false, message: 'OTP has expired. Please request a new one.' });
+    const verification = await otpService.verifyCode(normalizedEmail, purpose, otp);
+    if (!verification.success) {
+      return res.status(400).json({ success: false, message: verification.message });
     }
 
-    if (record.otp !== otp.toString().trim()) {
-      return res.status(400).json({ success: false, message: 'Invalid OTP code. Please check and try again.' });
+    if (purpose === 'register') {
+      return res.status(200).json({ success: true, message: 'Email verified. Complete registration.' });
     }
-
-    // OTP matched! Delete from store
-    otpStore.delete(email.toLowerCase());
 
     // Fetch user details
     const users = await getSheetData('USERS');
-    const user = users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
+    const user = users.find(u => (u.email || '').toLowerCase() === normalizedEmail);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }

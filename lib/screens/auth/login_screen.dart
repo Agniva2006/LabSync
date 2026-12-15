@@ -27,9 +27,9 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _rememberMe = false;
   bool _isOtpMode = false;
   bool _otpSent = false;
-  String? _otpDebugCode;
 
   void _handleLogin() async {
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -41,10 +41,10 @@ class _LoginScreenState extends State<LoginScreen> {
 
       final result = await _apiService.login(
         _emailController.text.trim(),
-        _passwordController.text.trim(),
+        _passwordController.text,
       );
 
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
 
       if (result['success'] == true) {
         final user = result['user'];
@@ -110,7 +110,7 @@ class _LoginScreenState extends State<LoginScreen> {
         );
       }
     } catch (e) {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
       print('❌ Login error: $e');
 
       if (!mounted) return;
@@ -127,8 +127,9 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _handleSendOtp() async {
+    if (_isLoading) return;
     final email = _emailController.text.trim();
-    if (email.isEmpty || !email.contains('@')) {
+    if (!isValidEmail(email)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please enter a valid email address first'),
@@ -140,12 +141,12 @@ class _LoginScreenState extends State<LoginScreen> {
 
     setState(() => _isLoading = true);
     final result = await _apiService.sendOTP(email);
+    if (!mounted) return;
     setState(() => _isLoading = false);
 
     if (result['success'] == true) {
       setState(() {
         _otpSent = true;
-        _otpDebugCode = result['otpDebug'];
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -167,7 +168,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final email = _emailController.text.trim();
     final otp = _otpController.text.trim();
 
-    if (otp.length < 6) {
+    if (!RegExp(r'^\d{6}$').hasMatch(otp)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please enter the 6-digit OTP code'),
@@ -177,8 +178,10 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
+    if (_isLoading) return;
     setState(() => _isLoading = true);
     final result = await _apiService.verifyOTP(email: email, otp: otp);
+    if (!mounted) return;
     setState(() => _isLoading = false);
 
     if (result['success'] == true) {
@@ -320,7 +323,13 @@ class _LoginScreenState extends State<LoginScreen> {
                                   fontWeight: FontWeight.bold,
                                   fontSize: 11,
                                 ),
-                                onSelected: (sel) => setState(() => _isOtpMode = !sel),
+                                onSelected: (sel) {
+                                  if (sel) setState(() {
+                                    _isOtpMode = false;
+                                    _otpSent = false;
+                                    _otpController.clear();
+                                  });
+                                },
                               ),
                               const SizedBox(width: 12),
                               ChoiceChip(
@@ -332,7 +341,13 @@ class _LoginScreenState extends State<LoginScreen> {
                                   fontWeight: FontWeight.bold,
                                   fontSize: 11,
                                 ),
-                                onSelected: (sel) => setState(() => _isOtpMode = sel),
+                                onSelected: (sel) {
+                                  if (sel) setState(() {
+                                    _isOtpMode = true;
+                                    _otpSent = false;
+                                    _otpController.clear();
+                                  });
+                                },
                               ),
                             ],
                           ),
@@ -341,6 +356,14 @@ class _LoginScreenState extends State<LoginScreen> {
                           // Email Field
                           TextFormField(
                             controller: _emailController,
+                            onChanged: (_) {
+                              if (_otpSent) {
+                                setState(() {
+                                  _otpSent = false;
+                                  _otpController.clear();
+                                });
+                              }
+                            },
                             style:
                                 const TextStyle(color: AppColors.textPrimary),
                             keyboardType: TextInputType.emailAddress,
@@ -403,12 +426,21 @@ class _LoginScreenState extends State<LoginScreen> {
                                 controller: _otpController,
                                 style: const TextStyle(color: AppColors.textPrimary, letterSpacing: 4, fontWeight: FontWeight.bold),
                                 keyboardType: TextInputType.number,
+                                onChanged: (value) {
+                                  final digits = value.replaceAll(RegExp(r'\D'), '');
+                                  if (digits != value) {
+                                    final limited = digits.length > 6 ? digits.substring(0, 6) : digits;
+                                    _otpController.value = TextEditingValue(
+                                      text: limited,
+                                      selection: TextSelection.collapsed(offset: limited.length),
+                                    );
+                                  }
+                                },
                                 maxLength: 6,
                                 decoration: InputDecoration(
                                   labelText: '6-DIGIT OTP CODE',
                                   prefixIcon: const Icon(Icons.pin, color: AppColors.neonPurple),
-                                  helperText: _otpDebugCode != null ? 'Demo OTP Code: $_otpDebugCode' : 'Check your inbox for 6-digit code',
-                                  helperStyle: const TextStyle(color: AppColors.neonCyan, fontWeight: FontWeight.bold),
+                                  helperText: 'Enter the 6-digit code sent to your email',
                                 ),
                               ),
                               const SizedBox(height: 16),
@@ -457,11 +489,17 @@ class _LoginScreenState extends State<LoginScreen> {
                               isLoading: _isLoading,
                             ),
                           if (_isOtpMode && _otpSent)
-                            NeonButton(
-                              text: 'VERIFY OTP & LOGIN',
-                              onPressed: _handleVerifyOtp,
-                              isLoading: _isLoading,
-                            ),
+                            Column(children: [
+                              NeonButton(
+                                text: 'VERIFY OTP & LOGIN',
+                                onPressed: _handleVerifyOtp,
+                                isLoading: _isLoading,
+                              ),
+                              TextButton(
+                                onPressed: _isLoading ? null : _handleSendOtp,
+                                child: const Text('RESEND CODE'),
+                              ),
+                            ]),
                           const SizedBox(height: 24),
 
                           // Register Link

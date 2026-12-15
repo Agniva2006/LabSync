@@ -176,7 +176,7 @@ class FaceRecognitionService {
    * Pre-process ESP32-CAM / client JPEG for optimal face detection.
    * Handles low-light, softness, and variable contrast.
    */
-  async preprocessImage(imageBuffer) {
+  async preprocessImage(imageBuffer, { forceEnhance = false } = {}) {
     const startTime = Date.now();
     try {
       if (!imageBuffer || !Buffer.isBuffer(imageBuffer)) {
@@ -185,6 +185,16 @@ class FaceRecognitionService {
 
       const meta = await sharp(imageBuffer).metadata();
       const origSize = imageBuffer.length;
+
+      // The ESP32-CAM already sends QVGA JPEG (320x240). Reprocessing that
+      // frame through normalize + sharpen + JPEG encode adds CPU time and a
+      // generation of compression without giving the 224px detector more
+      // source detail. Keep small JPEGs intact; larger/app captures still use
+      // the quality-enhancing path below.
+      if (!forceEnhance && meta.format === 'jpeg' && meta.width <= 480 && meta.height <= 480) {
+        console.log(`   ⚡ [PREPROCESS] Fast path ${origSize} bytes (${meta.width}x${meta.height}) in ${Date.now() - startTime}ms`);
+        return imageBuffer;
+      }
 
       let pipeline = sharp(imageBuffer);
 
@@ -210,14 +220,29 @@ class FaceRecognitionService {
         .jpeg({ quality: 92 })  // Re-encode at high quality
         .toBuffer();
 
-      const out = await sharp(processed).metadata();
       const elapsed = Date.now() - startTime;
-      console.log(`   🔧 [PREPROCESS] ${origSize} bytes (${meta.width}x${meta.height}) → ${processed.length} bytes (${out.width}x${out.height}) in ${elapsed}ms`);
+      const scale = Math.min(1, LONG_EDGE / Math.max(meta.width || LONG_EDGE, meta.height || LONG_EDGE));
+      const outWidth = Math.round((meta.width || 0) * scale);
+      const outHeight = Math.round((meta.height || 0) * scale);
+      console.log(`   🔧 [PREPROCESS] ${origSize} bytes (${meta.width}x${meta.height}) → ${processed.length} bytes (${outWidth}x${outHeight}) in ${elapsed}ms`);
       return processed;
     } catch (err) {
       console.warn(`   ⚠️ [PREPROCESS-WARN] sharp preprocessing failed (${err.message}), using raw buffer`);
       return imageBuffer;
     }
+  }
+
+  /** Sample a tiny thumbnail for a cheap brightness gate after JPEG decode. */
+  _sampleBrightness(image) {
+    const probe = safeCreateCanvas(16, 16);
+    const context = probe.getContext('2d');
+    context.drawImage(image, 0, 0, 16, 16);
+    const pixels = context.getImageData(0, 0, 16, 16).data;
+    let total = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      total += (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+    }
+    return total / (pixels.length / 4);
   }
 
   // ==================== SHEETS / LOCAL DB PERSISTENCE ====================
@@ -525,7 +550,7 @@ class FaceRecognitionService {
     }
   }
 
-  // ==================== FACE DETECTION & 4-ANGLE ROTATION ====================
+  // ==================== FACE DETECTION & ROTATION FALLBACKS ====================
 
   rotateImageCanvas(img, angle) {
     if (angle === 0) {
@@ -574,10 +599,8 @@ class FaceRecognitionService {
    * ordered cheapest/most-likely first, and the whole sweep is capped by a wall
    * clock deadline:
    *
-   *   stage A  tiny/224 @ 0°            ~0.5s   upright OV2640 (the normal case)
-   *   stage B  tiny/160 @ 0°, tiny/224 @ 180°      low light / upside-down mount
-   *   stage C  tiny/224 @ 90°/270°                 side-mounted camera
-   *   stage D  SSD MobileNet @ 0°        ~10s    last resort, only if budget allows
+   *   verification: tiny/224 @ 0°, tiny/160 @ 0°, tiny/224 @ 180°
+   *   enrollment: the same passes, then SSD MobileNet @ 0° if budget allows
    *
    * Worst case drops from ~43s to ~13s, and a face in the normal upright frame
    * is confirmed in ~1.6s.
@@ -597,11 +620,20 @@ class FaceRecognitionService {
       }
 
       // Preprocess image (size normalization, contrast & gentle sharpen)
-      const processedBuffer = await this.preprocessImage(imageBuffer);
+      let processedBuffer = await this.preprocessImage(imageBuffer);
+      let rawImg = await loadImage(processedBuffer);
+      let avgBrightness = this._sampleBrightness(rawImg);
 
-      // Fast-reject gate: verify frame brightness in <2ms before heavy neural inference
-      const stats = await sharp(processedBuffer).stats();
-      const avgBrightness = (stats.channels[0].mean + stats.channels[1].mean + stats.channels[2].mean) / 3;
+      // Preserve contrast normalization for dim QVGA frames. Bright normal
+      // captures stay on the fast path; only low-light inputs pay for it.
+      if (processedBuffer === imageBuffer && avgBrightness < 48) {
+        processedBuffer = await this.preprocessImage(imageBuffer, { forceEnhance: true });
+        rawImg = await loadImage(processedBuffer);
+        avgBrightness = this._sampleBrightness(rawImg);
+      }
+
+      // Check a 16x16 sample from the decoded image rather than decoding the
+      // full JPEG again through sharp just to compute channel means.
       if (avgBrightness < 12) {
         console.warn(`   ⚠️ [FAST-REJECT] Frame too dark (${avgBrightness.toFixed(1)}/255) — rejected in ${Date.now() - detectStartTime}ms`);
         return {
@@ -611,8 +643,6 @@ class FaceRecognitionService {
           message: 'Frame is too dark. Ensure face is properly illuminated.',
         };
       }
-
-      const rawImg = await loadImage(processedBuffer);
 
       console.log(`📸 [FACE-DETECT] Processing ${rawImg.width}x${rawImg.height} frame (${processedBuffer.length} bytes, mode: ${isEnrollment ? 'ENROLLMENT' : 'VERIFICATION'})...`);
 
@@ -729,7 +759,7 @@ class FaceRecognitionService {
         };
       }
 
-      console.warn(`   ❌ [NO-FACE] No face detected across 4 cardinal angles in ${elapsed}ms`);
+      console.warn(`   ❌ [NO-FACE] No face detected across configured passes in ${elapsed}ms`);
       return {
         success: false,
         message: 'No face detected. Ensure face is clearly visible, well-lit, and facing the camera.',
@@ -936,7 +966,7 @@ class FaceRecognitionService {
       }
 
       // Step 3: Face detection & landmark extraction on camera frame
-      console.log(`⏳ [FACE-VERIFY-STEP 3/5] Detecting face in frame across 4 cardinal angles...`);
+      console.log(`⏳ [FACE-VERIFY-STEP 3/5] Detecting face using the verification fallback passes...`);
       const detectionResult = await this.detectFace(imageBuffer, false);
 
       if (!detectionResult.success) {

@@ -284,7 +284,7 @@ class ApiService {
 
   // ==================== EMAIL OTP AUTHENTICATION ====================
 
-  Future<Map<String, dynamic>> sendOTP(String email) async {
+  Future<Map<String, dynamic>> sendOTP(String email, {String purpose = 'login'}) async {
     final url = Uri.parse('$baseUrl/auth/send-otp');
     print('📡 Requesting OTP for email: $email');
 
@@ -293,7 +293,7 @@ class ApiService {
           .post(
             url,
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'email': email}),
+            body: jsonEncode({'email': email.trim(), 'purpose': purpose}),
           )
           .timeout(_defaultTimeout);
 
@@ -309,6 +309,7 @@ class ApiService {
   Future<Map<String, dynamic>> verifyOTP({
     required String email,
     required String otp,
+    String purpose = 'login',
   }) async {
     final url = Uri.parse('$baseUrl/auth/verify-otp');
     print('📡 Verifying OTP for $email...');
@@ -318,7 +319,7 @@ class ApiService {
           .post(
             url,
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'email': email, 'otp': otp}),
+            body: jsonEncode({'email': email.trim(), 'otp': otp.trim(), 'purpose': purpose}),
           )
           .timeout(_defaultTimeout);
 

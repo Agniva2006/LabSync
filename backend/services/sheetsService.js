@@ -12,7 +12,8 @@ const SHEET_HEADERS = {
   NOTIFICATIONS: ['notificationId', 'userId', 'title', 'message', 'type', 'isRead', 'timestamp'],
   REQUESTS: ['requestId', 'userId', 'userName', 'type', 'itemOrRoomId', 'itemOrRoomName', 'purpose', 'status', 'requestDate', 'decisionDate', 'adminComment'],
   INVENTORY: ['itemId', 'name', 'category', 'status', 'location', 'assignedTo', 'lastUpdated'],
-  SYSTEM_TELEMETRY: ['telemetryId', 'timestamp', 'deviceId', 'roomId', 'rssi', 'freeHeap', 'uptime']
+  SYSTEM_TELEMETRY: ['telemetryId', 'timestamp', 'deviceId', 'roomId', 'rssi', 'freeHeap', 'uptime'],
+  OTP_CODES: ['otpId', 'email', 'purpose', 'otpHash', 'expiresAt', 'attempts', 'createdAt', 'status', 'verifiedUntil'],
 };
 
 // CLOUD-ONLY MODE: Google Sheets is the single source of truth.
@@ -67,6 +68,7 @@ try {
 
 // Cache for sheetName -> sheetId mapping
 const sheetIdCache = new Map();
+const ensuredSheets = new Set();
 // Memory cache for sheet data (5 seconds TTL) to prevent API rate limit on sequential calls
 const sheetDataCache = new Map();
 const USER_ID_SEQUENCE_SHEET = 'USER_ID_SEQUENCE';
@@ -88,6 +90,45 @@ async function getSheetId(sheetName) {
     return sheet.properties.sheetId;
   }
   throw new Error(`Sheet ${sheetName} not found in spreadsheet`);
+}
+
+/** Create a spreadsheet tab and its header row on first use. */
+async function ensureSheet(sheetName, headers = SHEET_HEADERS[sheetName.toUpperCase()]) {
+  if (!sheets) return { success: false, error: 'Google Sheets not configured' };
+  if (ensuredSheets.has(sheetName)) return { success: true };
+  if (!Array.isArray(headers) || headers.length === 0) {
+    return { success: false, error: `No column schema configured for ${sheetName}` };
+  }
+
+  try {
+    let response = await withRetry(() => sheets.spreadsheets.get({ spreadsheetId }));
+    let sheet = (response.data.sheets || []).find(item => item.properties.title === sheetName);
+    if (!sheet) {
+      try {
+        await withRetry(() => sheets.spreadsheets.batchUpdate({
+          spreadsheetId,
+          resource: { requests: [{ addSheet: { properties: { title: sheetName } } }] },
+        }));
+      } catch (createError) {
+        response = await withRetry(() => sheets.spreadsheets.get({ spreadsheetId }));
+        sheet = (response.data.sheets || []).find(item => item.properties.title === sheetName);
+        if (!sheet) throw createError;
+      }
+    }
+
+    await withRetry(() => sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${sheetName}!A1:${String.fromCharCode(64 + headers.length)}1`,
+      valueInputOption: 'RAW',
+      resource: { values: [headers] },
+    }));
+    sheetDataCache.delete(sheetName.toUpperCase());
+    ensuredSheets.add(sheetName);
+    return { success: true };
+  } catch (error) {
+    console.error(`[DATABASE-INIT] Could not ensure sheet ${sheetName}: ${error.message}`);
+    return { success: false, error: error.message };
+  }
 }
 
 /**
@@ -116,13 +157,13 @@ async function withRetry(operation, maxRetries = 3) {
  * @param {string} sheetName - Name of the sheet tab (USERS, ROOMS, etc.)
  * @returns {Promise<Array>} Array of objects with lowercase headers as keys
  */
-async function getSheetData(sheetName) {
+async function getSheetData(sheetName, options = {}) {
   const startTime = Date.now();
   const cacheKey = sheetName.toUpperCase();
 
   // 1. Check in-memory cache
   const cached = sheetDataCache.get(cacheKey);
-  if (cached && (Date.now() - cached.timestamp < 5000)) {
+  if (!options.fresh && cached && (Date.now() - cached.timestamp < 5000)) {
     return cached.data;
   }
 
@@ -542,6 +583,7 @@ function getStorageMode() {
 
 module.exports = {
   getSheetData,
+  ensureSheet,
   sheetDataCache,
   allocateUserId,
   appendRow,
