@@ -153,35 +153,46 @@ async function withRetry(operation, maxRetries = 3) {
 
 // ==================== CRUD OPERATIONS ====================
 
-/**
- * Get all data from a sheet
- * @param {string} sheetName - Name of the sheet tab (USERS, ROOMS, etc.)
- * @returns {Promise<Array>} Array of objects with lowercase headers as keys
- */
+// A normal request never clears existing data. Before migration keep legacy
+// columns untouched and derive UIN from user ID when reading a record.
 let usersReady;
 async function prepareUsers() {
-  if (usersReady) return usersReady;
-  usersReady = (async () => {
-    const result = await withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId, range: 'USERS!A1:Z',
-    }));
-    const { map, changes } = planUsers(result.data.values || []);
-    if (changes.length) {
-      const sheetId = await getSheetId('USERS');
-      // Apply only the targeted cells in one atomic request. Never shift rows.
-      const requests = changes.map(({ row, column, value }) => ({
-        updateCells: {
-          start: { sheetId, rowIndex: row, columnIndex: column },
-          rows: [{ values: [value ? { userEnteredValue: { stringValue: value } } : {}] }],
-          fields: 'userEnteredValue',
-        },
-      }));
-      await withRetry(() => sheets.spreadsheets.batchUpdate({ spreadsheetId, resource: { requests } }));
-      console.log('[USERS] Updated identity columns');
-    }
-    return map;
-  })().catch(error => { usersReady = null; throw error; });
+  if (!usersReady) {
+    usersReady = migrateUsers(false).then(({ layout }) => layout)
+      .catch(error => { usersReady = null; throw error; });
+  }
   return usersReady;
+}
+
+async function migrateUsers(apply = false) {
+  if (!sheets) throw new Error('Google Sheets credentials required');
+  const result = await withRetry(() => sheets.spreadsheets.values.get({
+    spreadsheetId, range: 'USERS!A1:Z',
+  }));
+  const rows = result.data.values || [];
+  const { map, changes, legacy } = planUsers(rows);
+  const pending = changes.length;
+  if (apply && pending) {
+    const sheetId = await getSheetId('USERS');
+    const requests = changes.map(({ row, column, value }) => ({
+      updateCells: {
+        start: { sheetId, rowIndex: row, columnIndex: column },
+        rows: [{ values: [value ? { userEnteredValue: { stringValue: value } } : {}] }],
+        fields: 'userEnteredValue',
+      },
+    }));
+    await sheets.spreadsheets.batchUpdate({ spreadsheetId, resource: { requests } });
+    sheetDataCache.delete('USERS');
+    usersReady = null;
+  }
+  return { layout: { map, legacy, virtual: changes.some(c => c.row === 0 && c.value === 'UIN') },
+    pending, accounts: rows.slice(1).filter(row => row[map[0]]).length };
+}
+
+function formatUserWrite(row, layout) {
+  const values = userRow(row, layout.map);
+  if (layout.virtual) values[layout.map[3]] = null;
+  return values;
 }
 
 async function getSheetData(sheetName, options = {}) {
@@ -226,6 +237,7 @@ async function getSheetData(sheetName, options = {}) {
         _rowNumber: i + 1 // Exact physical Google Sheet Row Number (1-indexed, header is row 1)
       };
       headers.forEach((header, index) => {
+        if (layout?.legacy.includes(index)) return;
         const key = header.toLowerCase();
         obj[key] = (row[index] || '').toString().trim();
         // Also keep original key
@@ -233,8 +245,10 @@ async function getSheetData(sheetName, options = {}) {
       });
       if (layout) {
         columns.forEach((c, j) => {
-          obj[c] = obj[c.toLowerCase()] = String(row[layout[j]] ?? '').trim();
+          obj[c] = obj[c.toLowerCase()] = String(row[layout.map[j]] ?? '').trim();
         });
+        if (!obj.userId) continue;
+        if (layout.virtual || !obj.uin) obj.UIN = obj.uin = makeUin(obj.userId);
       }
       data.push(obj);
     }
@@ -271,7 +285,7 @@ async function appendRow(sheetName, rowData) {
   // gaps or a stale table boundary. Invalidate row-number caches both before
   // and after the structural change.
   try {
-    if (cacheKey === 'USERS') rowData = userRow(rowData, await prepareUsers());
+    if (cacheKey === 'USERS') rowData = formatUserWrite(rowData, await prepareUsers());
     const response = await withRetry(() => sheets.spreadsheets.values.append({
       spreadsheetId,
       range: `${sheetName}!A1`,
@@ -384,7 +398,7 @@ async function updateRow(sheetName, rowIndex, rowData) {
   try {
     if (cacheKey === 'USERS') {
       rowData[3] = null; // Existing UIN is immutable. Sheets skips null values.
-      rowData = userRow(rowData, await prepareUsers());
+      rowData = formatUserWrite(rowData, await prepareUsers());
     }
     const response = await withRetry(() => sheets.spreadsheets.values.update({
       spreadsheetId,
@@ -622,6 +636,7 @@ function getStorageMode() {
 }
 
 module.exports = {
+  migrateUsers,
   getSheetData,
   ensureSheet,
   sheetDataCache,

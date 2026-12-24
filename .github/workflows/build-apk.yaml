@@ -3,7 +3,7 @@ name: Build Flutter APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'review/google-only-uin']
     paths:
       - '.github/workflows/build-apk.yaml'
       - 'android/gradle/wrapper/gradle-wrapper.properties'

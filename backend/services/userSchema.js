@@ -58,7 +58,7 @@ function planUsers(rows) {
     seen.add(uin);
     if (!existing) add(i, target, uin);
   }
-  return { map, changes };
+  return { map, changes, legacy: removed };
 }
 
 function userRow(values, map) {
