@@ -13,7 +13,6 @@ const SHEET_HEADERS = {
   REQUESTS: ['requestId', 'userId', 'userName', 'type', 'itemOrRoomId', 'itemOrRoomName', 'purpose', 'status', 'requestDate', 'decisionDate', 'adminComment'],
   INVENTORY: ['itemId', 'name', 'category', 'status', 'location', 'assignedTo', 'lastUpdated'],
   SYSTEM_TELEMETRY: ['telemetryId', 'timestamp', 'deviceId', 'roomId', 'rssi', 'freeHeap', 'uptime'],
-  OTP_CODES: ['otpId', 'email', 'purpose', 'otpHash', 'expiresAt', 'attempts', 'createdAt', 'status', 'verifiedUntil'],
 };
 
 // CLOUD-ONLY MODE: Google Sheets is the single source of truth.

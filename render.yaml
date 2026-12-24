@@ -14,9 +14,13 @@ services:
         value: production
       - key: SPREADSHEET_ID
         value: 1swE1x8y7xNFaPFZovR9BJ6usq7baM3gGkXqNI8cgWmI
+      - key: GOOGLE_WEB_CLIENT_ID
+        sync: false
       - key: JWT_SECRET
-        value: labsync_super_secure_jwt_secret_key_2026_production
+        generateValue: true
+      - key: DEVICE_SECRETS
+        sync: false
       - key: ENFORCE_DEVICE_AUTH
-        value: "false"
+        value: "true"
       - key: REQUIRE_DEVICE_AUTH
         value: "false"

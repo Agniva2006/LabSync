@@ -164,12 +164,12 @@ docs/ROADMAP_CURRENT.md              → this file
 ```
 backend/.env:
   DEVICE_ID=test-esp32-01
-  DEVICE_SECRET=test-device-secret
+  DEVICE_SECRET=YOUR_PRIVATE_DEVICE_SECRET
   ENFORCE_DEVICE_AUTH=true
 
 Esp32.ino constants (must match):
   DEVICE_ID       = "test-esp32-01"
-  DEVICE_SECRET   = "test-device-secret"
+  DEVICE_SECRET   = "YOUR_PRIVATE_DEVICE_SECRET"
 
 Generate fresh creds:
   cd backend && node scripts/generate_device_secret.js [deviceId] [rooms]

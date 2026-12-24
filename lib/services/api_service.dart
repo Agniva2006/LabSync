@@ -134,8 +134,8 @@ class ApiService {
 
   // ==================== AUTHENTICATION ====================
 
-  Future<Map<String, dynamic>> login(String email, String password) async {
-    final url = Uri.parse('$baseUrl/auth/login');
+  Future<Map<String, dynamic>> login(String email, String password, {String? idToken}) async {
+    final url = Uri.parse('$baseUrl/auth/${idToken == null ? 'login' : 'google'}');
     print('📡 Attempting login for: $email');
 
     try {
@@ -143,7 +143,7 @@ class ApiService {
           .post(
             url,
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'email': email, 'password': password}),
+            body: jsonEncode(idToken != null ? {'idToken': idToken} : {'email': email, 'password': password}),
           )
           .timeout(_defaultTimeout);
 
@@ -184,6 +184,7 @@ class ApiService {
     String email,
     String password,
     String department, {
+    required String idToken,
     String role = 'user',
   }) async {
     final url = Uri.parse('$baseUrl/auth/register');
@@ -195,6 +196,7 @@ class ApiService {
             url,
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
+              'idToken': idToken,
               'name': name,
               'email': email,
               'password': password,
@@ -282,63 +284,6 @@ class ApiService {
     }
   }
 
-  // ==================== EMAIL OTP AUTHENTICATION ====================
-
-  Future<Map<String, dynamic>> sendOTP(String email, {String purpose = 'login'}) async {
-    final url = Uri.parse('$baseUrl/auth/send-otp');
-    print('📡 Requesting OTP for email: $email');
-
-    try {
-      final response = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'email': email.trim(), 'purpose': purpose}),
-          )
-          .timeout(_defaultTimeout);
-
-      final data = jsonDecode(response.body);
-      return data;
-    } on TimeoutException {
-      return {'success': false, 'message': 'Connection timeout while sending OTP.'};
-    } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
-    }
-  }
-
-  Future<Map<String, dynamic>> verifyOTP({
-    required String email,
-    required String otp,
-    String purpose = 'login',
-  }) async {
-    final url = Uri.parse('$baseUrl/auth/verify-otp');
-    print('📡 Verifying OTP for $email...');
-
-    try {
-      final response = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'email': email.trim(), 'otp': otp.trim(), 'purpose': purpose}),
-          )
-          .timeout(_defaultTimeout);
-
-      final data = jsonDecode(response.body);
-
-      if (response.statusCode == 200 && data['success'] == true) {
-        if (data['token'] != null) {
-          await saveToken(data['token']);
-        }
-        return data;
-      } else {
-        return {'success': false, 'message': data['message'] ?? 'Invalid OTP'};
-      }
-    } on TimeoutException {
-      return {'success': false, 'message': 'Connection timeout while verifying OTP.'};
-    } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
-    }
-  }
 
   // ==================== LATENCY BENCHMARK ====================
 

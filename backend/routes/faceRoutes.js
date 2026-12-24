@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
@@ -8,6 +9,20 @@ const deviceAuth = require('../middleware/deviceAuth');
 const { trackFailedAttempt, clearFailedAttempts } = require('../services/securityService');
 const { enrollmentStatus, pendingCommands } = require('../services/sharedState');
 const gcsPhotoService = require('../services/gcsPhotoService');
+
+// Sign the parsed fields and JPEG digest independently of multipart boundaries.
+function authenticateFrame(req, res, next) {
+  if (req.file) {
+    const { userId, roomId = '', faceBox } = req.body;
+    const fields = [userId, roomId, faceBox];
+    if (fields.some(field => typeof field !== 'string' || /[\r\n]/.test(field))) {
+      return res.status(400).json({ success: false, message: 'Missing or invalid hardware frame fields.' });
+    }
+    const digest = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+    req.rawBody = [...fields, digest].join('\n');
+  }
+  return deviceAuth.verifyDeviceSignature(req, res, next, true);
+}
 
 // ==================== AUTHORIZATION HELPERS ====================
 
@@ -100,7 +115,7 @@ function extractImageBuffer(req) {
 }
 
 // ==================== UNIVERSAL REMOTE / APP / WEB FACE ENROLLMENT ====================
-router.post('/enroll', deviceAuth.requireDeviceAuth, verifyToken, selfOrAdmin(req => req.body.userId), upload.single('faceImage'), handleMulterError, async (req, res) => {
+router.post('/enroll', verifyToken, upload.single('faceImage'), handleMulterError, authenticateFrame, selfOrAdmin(req => req.body.userId), async (req, res) => {
   try {
     const { userId } = req.body;
     const { buffer: imageBuffer, source } = extractImageBuffer(req);
@@ -118,7 +133,7 @@ router.post('/enroll', deviceAuth.requireDeviceAuth, verifyToken, selfOrAdmin(re
     }
 
     await faceService.initialize();
-    const result = await faceService.enrollFace(userId, imageBuffer);
+    const result = await faceService.enrollFace(userId, imageBuffer, req.body.faceBox);
 
     if (result.success) {
       const existingStatus = enrollmentStatus.get(userId);
@@ -163,7 +178,7 @@ router.post('/enroll', deviceAuth.requireDeviceAuth, verifyToken, selfOrAdmin(re
 
 // ==================== HARDWARE FACE ENROLLMENT (ESP32-CAM MULTI-SAMPLE) ====================
 
-router.post('/enroll-hardware', deviceAuth.requireDeviceAuth, upload.single('faceImage'), handleMulterError, async (req, res) => {
+router.post('/enroll-hardware', upload.single('faceImage'), handleMulterError, authenticateFrame, async (req, res) => {
   try {
     const { userId } = req.body;
     const { buffer: imageBuffer, source } = extractImageBuffer(req);
@@ -181,7 +196,7 @@ router.post('/enroll-hardware', deviceAuth.requireDeviceAuth, upload.single('fac
     }
 
     // Process hardware face sample
-    const result = await faceService.enrollFaceFromHardware(userId, imageBuffer);
+    const result = await faceService.enrollFaceFromHardware(userId, imageBuffer, req.body.faceBox);
 
     // Archive the enrollment photo to Google Cloud Storage (best-effort,
     // never blocks or fails the enrollment) so the exact image that produced
@@ -246,7 +261,7 @@ router.post('/enroll-hardware', deviceAuth.requireDeviceAuth, upload.single('fac
 
 // ==================== FACE VERIFICATION ====================
 
-router.post('/verify', deviceAuth.requireDeviceAuth, upload.single('faceImage'), handleMulterError, async (req, res) => {
+router.post('/verify', upload.single('faceImage'), handleMulterError, authenticateFrame, async (req, res) => {
   const reqStart = Date.now();
   try {
     const { userId, roomId } = req.body;
@@ -267,7 +282,7 @@ router.post('/verify', deviceAuth.requireDeviceAuth, upload.single('faceImage'),
     await faceService.initialize();
 
     // Call face verification engine
-    const result = await faceService.verifyFace(userId, imageBuffer);
+    const result = await faceService.verifyFace(userId, imageBuffer, req.body.faceBox);
 
     // Archive the verification photo to GCS (best-effort, fire-and-forget) so
     // access events are re-checkable later against the stored descriptor.

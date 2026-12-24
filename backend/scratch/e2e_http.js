@@ -7,7 +7,8 @@ const crypto = require('crypto');
 const BASE = `http://127.0.0.1:${process.env.PORT || 5000}`;
 const FACE = path.join(__dirname, '../face.jpg');
 const USER = 'TEST-HTTP-001';
-const SECRET = process.env.DEVICE_SECRET || 'test-device-secret';
+const SECRET = process.env.DEVICE_SECRET;
+if (!SECRET) throw new Error('Set DEVICE_SECRET before testing');
 const DEVICE_ID = process.env.DEVICE_ID || 'test-esp32-01';
 let failures = 0;
 

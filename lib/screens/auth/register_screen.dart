@@ -1,10 +1,10 @@
+import '../../widgets/google_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants.dart';
 import '../../widgets/glass_card.dart';
-import '../../widgets/neon_button.dart';
 import '../../services/api_service.dart';
 import '../../core/current_user.dart';
 
@@ -22,18 +22,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
   final _departmentController = TextEditingController();
-  final _otpController = TextEditingController();
   final ApiService _apiService = ApiService();
 
   bool _isLoading = false;
   bool _isObscure = true;
   bool _isConfirmObscure = true;
-  bool _otpSent = false;
-  bool _emailVerified = false;
   // Self-registration always creates a USER. Admins are created by an admin.
   static const String _selectedRole = 'user';
 
-  void _handleRegister() async {
+  void _handleRegister(String idToken) async {
     if (_isLoading) return;
     if (!_formKey.currentState!.validate()) {
       return;
@@ -42,45 +39,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
     setState(() => _isLoading = true);
 
     try {
-      if (!_otpSent) {
-        final otpResult = await _apiService.sendOTP(
-          _emailController.text.trim(),
-          purpose: 'register',
-        );
-        if (!mounted) return;
-        setState(() => _isLoading = false);
-        if (otpResult['success'] == true) {
-          setState(() {
-            _otpSent = true;
-          });
-          _showMessage(otpResult['message'] ?? 'Verification code requested', AppColors.success);
-        } else {
-          _showMessage(otpResult['message'] ?? 'Could not send verification code', AppColors.danger);
-        }
-        return;
-      }
-
-      if (!_emailVerified) {
-        final verification = await _apiService.verifyOTP(
-          email: _emailController.text.trim(),
-          otp: _otpController.text.trim(),
-          purpose: 'register',
-        );
-        if (verification['success'] != true) {
-          if (!mounted) return;
-          setState(() => _isLoading = false);
-          _showMessage(verification['message'] ?? 'Invalid verification code', AppColors.danger);
-          return;
-        }
-        _emailVerified = true;
-      }
-      print('📝 Attempting registration for: ${_emailController.text}');
-
       final result = await _apiService.register(
         _nameController.text.trim(),
         _emailController.text.trim(),
         _passwordController.text, // Don't trim password
         _departmentController.text.trim(),
+        idToken: idToken,
         role: _selectedRole,
       );
 
@@ -161,33 +125,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
   }
 
-  void _showMessage(String message, Color color) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: color),
-    );
-  }
-
-  Future<void> _resendOtp() async {
-    if (_isLoading) return;
-    setState(() => _isLoading = true);
-    final result = await _apiService.sendOTP(
-      _emailController.text.trim(),
-      purpose: 'register',
-    );
-    if (!mounted) return;
-    setState(() => _isLoading = false);
-    if (result['success'] == true) {
-      setState(() {
-        _otpController.clear();
-        _emailVerified = false;
-      });
-      _showMessage(result['message'] ?? 'A new code was requested', AppColors.success);
-    } else {
-      _showMessage(result['message'] ?? 'Could not resend verification code', AppColors.danger);
-    }
-  }
-
   @override
   void dispose() {
     _nameController.dispose();
@@ -195,7 +132,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _passwordController.dispose();
     _confirmPasswordController.dispose();
     _departmentController.dispose();
-    _otpController.dispose();
     super.dispose();
   }
 
@@ -288,20 +224,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           // Email Field
                           TextFormField(
                             controller: _emailController,
-                            onChanged: (value) {
-                              if (_otpSent) {
-                                setState(() {
-                                  _otpSent = false;
-                                  _emailVerified = false;
-                                  _otpController.clear();
-                                });
-                              }
-                            },
                             style:
                                 const TextStyle(color: AppColors.textPrimary),
                             keyboardType: TextInputType.emailAddress,
                             decoration: const InputDecoration(
-                              labelText: 'EMAIL',
+                              labelText: 'GOOGLE EMAIL',
+                              helperText: 'Choose this same account when signing in.',
                               prefixIcon: Icon(Icons.email_outlined,
                                   color: AppColors.neonCyan),
                             ),
@@ -316,47 +244,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             },
                           ),
                           const SizedBox(height: 16),
-
-                          if (_otpSent) ...[
-                            TextFormField(
-                              controller: _otpController,
-                              keyboardType: TextInputType.number,
-                              maxLength: 6,
-                              style: const TextStyle(
-                                color: AppColors.textPrimary,
-                                letterSpacing: 5,
-                                fontWeight: FontWeight.bold,
-                              ),
-                              decoration: InputDecoration(
-                                labelText: 'EMAIL VERIFICATION CODE',
-                                prefixIcon: const Icon(Icons.verified_user_outlined,
-                                    color: AppColors.neonPurple),
-                                helperText: 'Enter the 6-digit code sent to your email',
-                                helperStyle: const TextStyle(color: AppColors.textSecondary),
-                              ),
-                              onChanged: (value) {
-                                final digits = value.replaceAll(RegExp(r'\D'), '');
-                                if (digits != value) {
-                                  final limited = digits.length > 6 ? digits.substring(0, 6) : digits;
-                                  _otpController.value = TextEditingValue(
-                                    text: limited,
-                                    selection: TextSelection.collapsed(offset: limited.length),
-                                  );
-                                }
-                              },
-                              validator: (value) => !_otpSent ||
-                                      (value != null && RegExp(r'^\d{6}$').hasMatch(value))
-                                  ? null
-                                  : 'Enter the 6-digit code',
-                            ),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: TextButton(
-                                onPressed: _isLoading ? null : _resendOtp,
-                                child: const Text('RESEND CODE'),
-                              ),
-                            ),
-                          ],
 
                           // Department Field
                           TextFormField(
@@ -486,12 +373,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           const SizedBox(height: 32),
 
                           // Register Button
-                          NeonButton(
-                            text: _otpSent ? 'VERIFY & CREATE ACCOUNT' : 'SEND VERIFICATION CODE',
-                            icon: Icons.person_add,
-                            isLoading: _isLoading,
-                            onPressed: _handleRegister,
-                          ),
+                          GoogleButton(busy: _isLoading, onToken: _handleRegister),
                           const SizedBox(height: 24),
 
                           // Login Link

@@ -6,7 +6,10 @@ const { createNotification } = require('../services/notificationService');
 const { pendingCommands } = require('../services/sharedState');
 
 // POST /api/dual-auth/verify - Complete dual biometric authentication
-router.post('/verify', async (req, res) => {
+router.post('/verify', (req, res, next) => {
+  if (req.body?.faceImage) return require('../middleware/deviceAuth').verifyDeviceSignature(req, res, next, true);
+  next();
+}, async (req, res) => {
   const startTime = Date.now();
   const timestamp = new Date().toISOString();
 
@@ -107,7 +110,7 @@ router.post('/verify', async (req, res) => {
         const imageBuffer = Buffer.from(cleanBase64, 'base64');
         console.log(`   Ingesting face image: ${imageBuffer.length} bytes for ${userId}...`);
 
-        faceResult = await faceService.verifyFace(userId, imageBuffer);
+        faceResult = await faceService.verifyFace(userId, imageBuffer, req.body.faceBox);
         faceOk = faceResult.success;
         console.log(`   Face Result: ${faceOk ? '✅ MATCH' : '❌ MISMATCH'} (Distance: ${faceResult.distance?.toFixed(3) || 'N/A'}, Similarity: ${faceResult.similarityPercent || 0}%)`);
       } catch (faceErr) {

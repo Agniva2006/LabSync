@@ -8,7 +8,7 @@ const validateRequest = (schema) => {
       next();
     } catch (error) {
       if (error instanceof z.ZodError) {
-        const issues = error.errors.map(err => `${err.path.join('.')}: ${err.message}`);
+        const issues = error.issues.map(err => `${err.path.join('.')}: ${err.message}`);
         return res.status(400).json({
           success: false,
           message: 'Validation failed',
@@ -23,6 +23,7 @@ const validateRequest = (schema) => {
 // ==================== SCHEMAS ====================
 
 const registerSchema = z.object({
+  idToken: z.string().min(1).max(8192),
   name: z.string().min(2, "Name must be at least 2 characters"),
   email: z.string().email("Invalid email format"),
   password: z.string().min(8, "Password must be at least 8 characters"),

@@ -6,7 +6,6 @@ import '../../services/api_service.dart';
 import '../../core/current_user.dart';
 import '../../utils/validators.dart';
 import '../user/borrow_history_screen.dart';
-import '../user/dual_auth_screen.dart';
 import '../settings_screen.dart';
 
 class UserProfileScreen extends StatefulWidget {
@@ -408,26 +407,17 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                               const Divider(
                                   color: AppColors.surfaceLight, height: 24),
 
-                              // Dual Authentication Test
                               _buildBiometricItem(
                                 icon: Icons.security,
-                                title: 'Test Dual Authentication',
-                                subtitle:
-                                    'Test HIGH-security room access (Fingerprint + Face)',
-                                color: AppColors.danger,
-                                trailing: const Icon(Icons.arrow_forward_ios,
-                                    color: AppColors.danger, size: 16),
-                                onTap: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => const DualAuthScreen(
-                                        roomId: 'ROOM-001',
-                                        roomName: 'High-Security Lab',
-                                      ),
-                                    ),
-                                  );
-                                },
+                                title: 'Dual authentication',
+                                subtitle: 'Scan your finger and face at the lab terminal',
+                                color: AppColors.neonCyan,
+                                trailing: const Icon(Icons.info_outline),
+                                onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text(
+                                    'Use the fingerprint reader, then face the ESP32 camera until verification finishes.',
+                                  )),
+                                ),
                               ),
                             ],
                           ),

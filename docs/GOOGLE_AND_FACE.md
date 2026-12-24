@@ -1,0 +1,34 @@
+# Google sign-in and ESP32 face recognition
+
+## Cloud Run
+
+The LabSync backend runs in project **labsync-iitkgp**, service **labsync**, region **asia-south1**.
+Use [Cloud Run metrics](https://console.cloud.google.com/run/detail/asia-south1/labsync/observability/metrics?project=labsync-iitkgp) to monitor requests and latency. The app uses https://labsync-460952407297.asia-south1.run.app/api. Set the backend environment values on the Cloud Run revision. Keep device credentials and the JWT secret in Secret Manager.
+
+## Google accounts
+
+1. In one Google Cloud project, configure the OAuth consent screen and a Web application client. Add test accounts if the consent screen is in testing. For Flutter web, register the exact JavaScript origin including the port.
+2. For Android, add a separate Android OAuth client for com.labsync.iitkgp and the SHA-1 of each signing certificate used. The APK workflow needs the repository variable GOOGLE_WEB_CLIENT_ID. Register the certificate of the actual installed build.
+3. Set GOOGLE_WEB_CLIENT_ID to the **Web** client ID in the backend environment and pass the identical ID to Flutter. No OAuth client secret belongs in the app. Google Sheets still needs its own service account.
+4. For iOS, register the Runner bundle ID, set the Xcode build setting GOOGLE_REVERSED_CLIENT_ID to its reversed client ID and also pass --dart-define=GOOGLE_IOS_CLIENT_ID=YOUR_IOS_ID.
+
+~~~sh
+flutter pub get
+flutter run --dart-define=GOOGLE_WEB_CLIENT_ID=YOUR_WEB_ID.apps.googleusercontent.com
+~~~
+
+Existing users and admins can continue with Google when their stored email matches the verified Gmail or Workspace address. Password login remains available. New users enter profile details and a password, then select the matching Google account. An administrator must provision admin access. Review stored admin email addresses before enabling sign-in, especially after any Workspace address reassignment.
+
+See [Google token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token) and the [Flutter Google sign-in plugin](https://pub.dev/packages/google_sign_in).
+
+## Hardware rollout
+
+Copy labsync_secrets.h.example to labsync_secrets.h in each sketch folder and fill in the Wi-Fi settings and TFT device secret. Keep that local header with the sketch when copying it into the Arduino IDE. Rotate credentials that were previously checked into Git.
+
+Deploy the backend and firmware together. Use the updated Camera.ino on the camera and **Esp32_Updated_Enrollment_Restored.ino** on the TFT. Build the TFT sketch in its own matching sketch folder, separate from the older Esp32.ino. Keep device secrets and Wi-Fi credentials private. Set DEVICE_SECRETS to a JSON object mapping the TFT DEVICE_ID to its private DEVICE_SECRET. Set ENFORCE_DEVICE_AUTH=true and use HTTPS. Set a private JWT_SECRET and replace any previously published keys. Changing JWT_SECRET signs out existing sessions.
+
+The TFT sends the original 320?240 JPEG and faceBox as x,y,width,height,confidencePercent,count. The signature covers the user ID, room ID (empty for enrollment), faceBox and lowercase JPEG SHA-256 digest separated by LF. Keep the device clock synchronized. Old uploads without signed metadata will fail. The app directs dual authentication to the terminal. Check existing enrollments on the device and re-enroll if needed.
+
+## Offline checks
+
+From backend run npm ci and then node scripts/check_auth_face.js. Tests mock Google and Sheets, exercise signed multipart enrollment and verification with a local fixture, and report warm recognition times. They do not measure deployment latency, biometric accuracy or spoof resistance.

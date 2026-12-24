@@ -1,4 +1,5 @@
 const faceapi = require('@vladmandic/face-api');
+const tf = require('@tensorflow/tfjs');
 const path = require('path');
 const sharp = require('sharp');
 
@@ -56,11 +57,6 @@ const passwordService = require('./passwordService');
 
 // ==================== CONSTANTS ====================
 
-const ENROLL_MIN_CONFIDENCE = 0.18;     // Fast SSD detection threshold for enrollment candidates
-const ENROLL_MIN_SCORE = 0.18;          // Calibrated score threshold for OV2640 hardware sensor
-const ENROLL_MIN_FACE_PX = 25;          // Minimum face box dimension (px) for enrollment
-const VERIFY_CONFIDENCE_PRIMARY = 0.15; // Primary detection threshold for verification
-const VERIFY_CONFIDENCE_FALLBACK = 0.10;// Fallback for low-light verification
 // Face match policy: a frame may unlock only when its similarity to the
 // enrolled template is >= 50%. Similarity is derived from the Euclidean
 // distance over the SAME range used to decide the match, so the number shown
@@ -80,19 +76,10 @@ const ENROLL_SAMPLE_CONSISTENCY_LIMIT = 0.48;
 // Minimum quality before we persist a template
 const ENROLL_QUALITY_FLOOR = 0.20;
 
-// Wall-clock ceiling for one detectFace() call. Cloud Run CPUs are throttled
-// (~1 vCPU on min instances), so the budget must be tighter than the local dev
-// default; a miss fails fast and the firmware re-posts a fresh frame.
-const DETECT_BUDGET_MS = parseInt(process.env.FACE_DETECT_BUDGET_MS || '4500', 10);
-
-// SSD MobileNet costs ~10s per pass on CPU — it must never run speculatively,
-// otherwise a single miss blows the whole budget and the ESP32 gives up.
-const SSD_MIN_CONFIDENCE = 0.30;
-const SSD_MIN_BUDGET_REMAINING_MS = 4000;
 
 // Bumped whenever the embedding model or preprocessing pipeline changes.
 // A template is only comparable to another captured with the same version.
-const FACE_MODEL_VERSION = 'tinyface-224-l68-fr-v2';
+const FACE_MODEL_VERSION = 'esp32-qvga-l68-fr-v3';
 
 class FaceRecognitionService {
   constructor() {
@@ -101,44 +88,38 @@ class FaceRecognitionService {
     this._negativeFaceCache = new Set(); // userIds known to have no enrolled face
     this._reloadPromise = null;       // single-flight full reload throttle
     this.modelUrl = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
-    console.log('🔧 [FACE-SERVICE] FaceRecognitionService initialized (cloud-only persistence + sharp preprocessing)');
+    console.log('🔧 [FACE-SERVICE] FaceRecognitionService initialized (cloud-only persistence + hardware face boxes)');
   }
 
   // ==================== INITIALIZATION ====================
 
   async initialize() {
+    if (this._initPromise) return this._initPromise;
     if (this.modelsLoaded) {
       return;
     }
     // Prevent concurrent cold-start calls (Cloud Run scales to zero; two
     // simultaneous requests after a cold boot would each load 6MB of weights).
-    if (this._initPromise) {
-      return this._initPromise;
-    }
     this._initPromise = (async () => {
     const startTime = Date.now();
+    try {
+      require('@tensorflow/tfjs-backend-wasm');
+      if (!await tf.setBackend('wasm')) throw new Error('WASM unavailable');
+    } catch (error) {
+      console.warn('[FACE] Using CPU fallback:', error.message);
+      await tf.setBackend('cpu');
+    }
+    await tf.ready();
     const localModelPath = path.resolve(__dirname, '../models');
     console.log(`\n========================================`);
     console.log(`📦 [FACE-INIT-START] Loading face recognition models...`);
     console.log(`   Path: ${localModelPath}`);
 
     try {
-      console.log('   ⏳ Step 1/4: Loading TinyFaceDetector (Ultra-Fast 1.5s Engine)...');
-      await faceapi.nets.tinyFaceDetector.loadFromDisk(localModelPath);
-
-      console.log('   ⏳ Step 2/4: Loading Face Landmark 68 Net (Alignment)...');
-      await faceapi.nets.faceLandmark68Net.loadFromDisk(localModelPath);
-
-      console.log('   ⏳ Step 3/4: Loading Face Recognition Net (128-d Embeddings)...');
-      await faceapi.nets.faceRecognitionNet.loadFromDisk(localModelPath);
-
-      try {
-        console.log('   ⏳ Step 4/4: Loading SSD MobileNet v1 (Precision Fallback)...');
-        await faceapi.nets.ssdMobilenetv1.loadFromDisk(localModelPath);
-      } catch (e) {
-        console.warn('   ℹ️ SSD MobileNet v1 skipped (TinyFaceDetector active)');
-      }
-
+      await Promise.all([
+        faceapi.nets.faceLandmark68Net.loadFromDisk(localModelPath),
+        faceapi.nets.faceRecognitionNet.loadFromDisk(localModelPath),
+      ]);
       this.modelsLoaded = true;
       const elapsed = Date.now() - startTime;
       console.log(`✅ [FACE-INIT-SUCCESS] Neural weights loaded from local disk in ${elapsed}ms!`);
@@ -149,7 +130,6 @@ class FaceRecognitionService {
     } catch (error) {
       console.warn(`⚠️ [FACE-INIT-WARN] Local disk model load failed (${error.message}). Attempting CDN fallback...`);
       try {
-        await faceapi.nets.tinyFaceDetector.loadFromUri(this.modelUrl);
         await faceapi.nets.faceLandmark68Net.loadFromUri(this.modelUrl);
         await faceapi.nets.faceRecognitionNet.loadFromUri(this.modelUrl);
         this.modelsLoaded = true;
@@ -170,67 +150,6 @@ class FaceRecognitionService {
     }
   }
 
-  // ==================== IMAGE PRE-PROCESSING ====================
-
-  /**
-   * Pre-process ESP32-CAM / client JPEG for optimal face detection.
-   * Handles low-light, softness, and variable contrast.
-   */
-  async preprocessImage(imageBuffer, { forceEnhance = false } = {}) {
-    const startTime = Date.now();
-    try {
-      if (!imageBuffer || !Buffer.isBuffer(imageBuffer)) {
-        throw new Error('Invalid image buffer passed to preprocessor');
-      }
-
-      const meta = await sharp(imageBuffer).metadata();
-      const origSize = imageBuffer.length;
-
-      // The ESP32-CAM already sends QVGA JPEG (320x240). Reprocessing that
-      // frame through normalize + sharpen + JPEG encode adds CPU time and a
-      // generation of compression without giving the 224px detector more
-      // source detail. Keep small JPEGs intact; larger/app captures still use
-      // the quality-enhancing path below.
-      if (!forceEnhance && meta.format === 'jpeg' && meta.width <= 480 && meta.height <= 480) {
-        console.log(`   ⚡ [PREPROCESS] Fast path ${origSize} bytes (${meta.width}x${meta.height}) in ${Date.now() - startTime}ms`);
-        return imageBuffer;
-      }
-
-      let pipeline = sharp(imageBuffer);
-
-      // The detector runs at 224x224 internally, so anything past ~480px on the
-      // long edge is wasted CPU. Scale to fit INSIDE the box so a portrait frame
-      // keeps its shape — previously 'resize(320,240)' without fit semantics
-      // crushed a 718x1600 portrait down to 107px wide and threw away the face.
-      const LONG_EDGE = 480;
-      if (meta.width > LONG_EDGE || meta.height > LONG_EDGE) {
-        pipeline = pipeline.resize(LONG_EDGE, LONG_EDGE, {
-          fit: 'inside',
-          withoutEnlargement: true,
-        });
-      }
-
-      const processed = await pipeline
-        .normalise()            // Auto-stretch histogram for consistent brightness/contrast
-        .sharpen({              // Gentle sharpen for OV2640 lens softness
-          sigma: 1.0,
-          m1: 1.0,
-          m2: 0.5,
-        })
-        .jpeg({ quality: 92 })  // Re-encode at high quality
-        .toBuffer();
-
-      const elapsed = Date.now() - startTime;
-      const scale = Math.min(1, LONG_EDGE / Math.max(meta.width || LONG_EDGE, meta.height || LONG_EDGE));
-      const outWidth = Math.round((meta.width || 0) * scale);
-      const outHeight = Math.round((meta.height || 0) * scale);
-      console.log(`   🔧 [PREPROCESS] ${origSize} bytes (${meta.width}x${meta.height}) → ${processed.length} bytes (${outWidth}x${outHeight}) in ${elapsed}ms`);
-      return processed;
-    } catch (err) {
-      console.warn(`   ⚠️ [PREPROCESS-WARN] sharp preprocessing failed (${err.message}), using raw buffer`);
-      return imageBuffer;
-    }
-  }
 
   /** Sample a tiny thumbnail for a cheap brightness gate after JPEG decode. */
   _sampleBrightness(image) {
@@ -550,223 +469,43 @@ class FaceRecognitionService {
     }
   }
 
-  // ==================== FACE DETECTION & ROTATION FALLBACKS ====================
-
-  rotateImageCanvas(img, angle) {
-    if (angle === 0) {
-      const cvs = safeCreateCanvas(img.width, img.height);
-      const ctx = cvs.getContext('2d');
-      ctx.drawImage(img, 0, 0);
-      return cvs;
+  // The TFT snapshots this metadata with the exact QVGA frame sent by the camera.
+  async describeFace(imageBuffer, faceBox) {
+    const start = Date.now();
+    if (typeof faceBox !== 'string' || !/^\d{1,3}(,\d{1,3}){5}$/.test(faceBox)) {
+      return { success: false, message: 'Hardware faceBox required. Update the TFT firmware.' };
     }
-
-    const is90or270 = angle === 90 || angle === 270;
-    const width = is90or270 ? img.height : img.width;
-    const height = is90or270 ? img.width : img.height;
-
-    const cvs = safeCreateCanvas(width, height);
-    const ctx = cvs.getContext('2d');
-
-    ctx.translate(width / 2, height / 2);
-    ctx.rotate((angle * Math.PI) / 180);
-    ctx.drawImage(img, -img.width / 2, -img.height / 2);
-
-    return cvs;
-  }
-
-  /**
-   * Map a detection box found in rotated space back into original image space
-   * so the TFT bounding-box overlay lines up with what the camera actually saw.
-   */
-  unrotateBox(box, angle, img) {
-    if (angle === 0) return box;
-    if (angle === 180) {
-      return { x: img.width - box.x - box.width, y: img.height - box.y - box.height, width: box.width, height: box.height };
+    const [x, y, width, height, confidence, count] = faceBox.split(',').map(Number);
+    const cx = x + Math.floor(width / 2), cy = y + Math.floor(height / 2);
+    if (count !== 1 || confidence < 30 || confidence > 100 ||
+        width < 50 || height < 55 || x + width > 320 || y + height > 240 ||
+        cx < 95 || cx > 225 || cy < 55 || cy > 185) {
+      return { success: false, message: 'Center one face in the camera.' };
     }
-    // 90 / 270 swap the axes
-    if (angle === 90) {
-      return { x: box.y, y: img.width - box.x - box.width, width: box.height, height: box.width };
-    }
-    return { x: img.height - box.y - box.height, y: box.x, width: box.height, height: box.width };
-  }
-
-  /**
-   * Budget-aware face detection.
-   *
-   * The ESP32 aborts the upload request after FACE_UPLOAD_TIMEOUT_MS (30s) and
-   * then closes the enrollment window, so a slow "no face" answer is
-   * indistinguishable from no answer at all. Every pass is therefore costed and
-   * ordered cheapest/most-likely first, and the whole sweep is capped by a wall
-   * clock deadline:
-   *
-   *   verification: tiny/224 @ 0°, tiny/160 @ 0°, tiny/224 @ 180°
-   *   enrollment: the same passes, then SSD MobileNet @ 0° if budget allows
-   *
-   * Worst case drops from ~43s to ~13s, and a face in the normal upright frame
-   * is confirmed in ~1.6s.
-   */
-  async detectFace(imageBuffer, isEnrollment = false) {
-    if (!this.modelsLoaded) {
-      console.log('⚠️ [FACE-DETECT] Models not yet loaded — initializing now...');
-      await this.initialize();
-    }
-
-    const detectStartTime = Date.now();
-    const deadline = detectStartTime + DETECT_BUDGET_MS;
-
     try {
-      if (!imageBuffer || !Buffer.isBuffer(imageBuffer)) {
-        throw new Error('Invalid image buffer provided for face detection');
+      const meta = await sharp(imageBuffer, { limitInputPixels: 320 * 240 }).metadata();
+      if (meta.format !== 'jpeg' || meta.width !== 320 || meta.height !== 240) {
+        return { success: false, message: 'Expected a 320x240 camera JPEG.' };
       }
-
-      // Preprocess image (size normalization, contrast & gentle sharpen)
-      let processedBuffer = await this.preprocessImage(imageBuffer);
-      let rawImg = await loadImage(processedBuffer);
-      let avgBrightness = this._sampleBrightness(rawImg);
-
-      // Preserve contrast normalization for dim QVGA frames. Bright normal
-      // captures stay on the fast path; only low-light inputs pay for it.
-      if (processedBuffer === imageBuffer && avgBrightness < 48) {
-        processedBuffer = await this.preprocessImage(imageBuffer, { forceEnhance: true });
-        rawImg = await loadImage(processedBuffer);
-        avgBrightness = this._sampleBrightness(rawImg);
+      await this.initialize();
+      const frame = await loadImage(imageBuffer);
+      const crop = safeCreateCanvas(width, height);
+      crop.getContext('2d').drawImage(frame, x, y, width, height, 0, 0, width, height);
+      if (this._sampleBrightness(crop) < 12) {
+        return { success: false, message: 'Face too dark. Improve lighting.' };
       }
-
-      // Check a 16x16 sample from the decoded image rather than decoding the
-      // full JPEG again through sharp just to compute channel means.
-      if (avgBrightness < 12) {
-        console.warn(`   ⚠️ [FAST-REJECT] Frame too dark (${avgBrightness.toFixed(1)}/255) — rejected in ${Date.now() - detectStartTime}ms`);
-        return {
-          success: false,
-          faceDetected: false,
-          retryable: true,
-          message: 'Frame is too dark. Ensure face is properly illuminated.',
-        };
-      }
-
-      console.log(`📸 [FACE-DETECT] Processing ${rawImg.width}x${rawImg.height} frame (${processedBuffer.length} bytes, mode: ${isEnrollment ? 'ENROLLMENT' : 'VERIFICATION'})...`);
-
-      let detection = null;
-      let matchedAngle = 0;
-      let timedOut = false;
-
-      // Optimized passes for low-latency edge inference:
-      // In 99% of access events, users look directly at the sensor upright (0°).
-      // Evaluating 0° at 224px first guarantees ~150-250ms inference.
-      // Secondary pass handles 0° at 160px for low-light / distant faces.
-      // Third pass handles 180° inverted camera mountings.
-      const passes = [
-        { angle: 0, inputSize: 224, threshold: isEnrollment ? 0.18 : 0.15 },
-        { angle: 0, inputSize: 160, threshold: isEnrollment ? 0.14 : 0.10 },
-        { angle: 180, inputSize: 224, threshold: isEnrollment ? 0.18 : 0.15 },
-      ];
-
-      const canvasCache = new Map();
-      const canvasFor = (angle) => {
-        if (!canvasCache.has(angle)) canvasCache.set(angle, this.rotateImageCanvas(rawImg, angle));
-        return canvasCache.get(angle);
-      };
-
-      for (const pass of passes) {
-        if (Date.now() >= deadline) {
-          timedOut = true;
-          break;
-        }
-        try {
-          detection = await faceapi
-            .detectSingleFace(canvasFor(pass.angle), new faceapi.TinyFaceDetectorOptions({
-              inputSize: pass.inputSize,
-              scoreThreshold: pass.threshold,
-            }))
-            .withFaceLandmarks()
-            .withFaceDescriptor();
-        } catch (err) {
-          if (pass.angle === 0 && pass.inputSize === 224) {
-            console.warn('   ⚠️ TinyFaceDetector primary pass error:', err.message);
-          }
-        }
-        if (detection) {
-          matchedAngle = pass.angle;
-          break;
-        }
-      }
-
-      // Stage D: SSD MobileNet takes ~10s on CPU — only run it if isEnrollment is true,
-      // never during live door access verification (which must stay sub-second).
-      if (!detection && !timedOut && isEnrollment && faceapi.nets.ssdMobilenetv1?.isLoaded
-          && (deadline - Date.now()) >= SSD_MIN_BUDGET_REMAINING_MS) {
-        try {
-          console.log('   ℹ️ Attempting high-precision SSD MobileNet fallback at 0°...');
-          detection = await faceapi
-            .detectSingleFace(canvasFor(0), new faceapi.SsdMobilenetv1Options({ minConfidence: SSD_MIN_CONFIDENCE }))
-            .withFaceLandmarks()
-            .withFaceDescriptor();
-          if (detection) matchedAngle = 0;
-        } catch (e) {}
-      }
-
-      if (detection) {
-        const dBox = detection.detection.box;
-        const dScore = detection.detection.score;
-        const origBox = this.unrotateBox(
-          { x: dBox.x, y: dBox.y, width: dBox.width, height: dBox.height },
-          matchedAngle,
-          rawImg,
-        );
-
-        console.log(`   🎯 [FACE-DETECTED] Angle: ${matchedAngle}° | Score: ${dScore.toFixed(4)} | Box: [x:${Math.round(origBox.x)}, y:${Math.round(origBox.y)}, w:${Math.round(origBox.width)}, h:${Math.round(origBox.height)}] in ${Date.now() - detectStartTime}ms`);
-
-        // Quality Gate for Enrollment Candidates
-        if (isEnrollment) {
-          const isTooSmall = origBox.width < ENROLL_MIN_FACE_PX || origBox.height < ENROLL_MIN_FACE_PX;
-          const isLowScore = dScore < 0.10;
-
-          if (isTooSmall || isLowScore) {
-            console.warn(`   ⚠️ [ENROLL-QUALITY-GATE-REJECT] Face rejected: score=${dScore.toFixed(3)}, size=${Math.round(origBox.width)}x${Math.round(origBox.height)}`);
-            return {
-              success: false,
-              message: isTooSmall
-                ? 'Face too far from camera. Please stand closer.'
-                : 'Face not clear enough. Please hold still in good lighting.',
-              box: {
-                x: Math.round(origBox.x),
-                y: Math.round(origBox.y),
-                w: Math.round(origBox.width),
-                h: Math.round(origBox.height),
-              },
-            };
-          }
-        }
-
-        return {
-          success: true,
-          descriptor: Array.from(detection.descriptor), // 128 float vector
-          landmarks: detection.landmarks,
-          box: origBox,
-          score: dScore,
-          rotationAngle: matchedAngle,
-          timeMs: Date.now() - detectStartTime,
-        };
-      }
-
-      const elapsed = Date.now() - detectStartTime;
-      if (timedOut) {
-        console.warn(`   ❌ [NO-FACE] Budget exhausted (${elapsed}ms / ${DETECT_BUDGET_MS}ms) — returning fast so the ESP32 can re-post a fresh frame`);
-        return {
-          success: false,
-          timeout: true,
-          message: 'Detection took too long. Hold still and try again.',
-        };
-      }
-
-      console.warn(`   ❌ [NO-FACE] No face detected across configured passes in ${elapsed}ms`);
-      return {
-        success: false,
-        message: 'No face detected. Ensure face is clearly visible, well-lit, and facing the camera.',
-      };
+      const points = await faceapi.detectFaceLandmarks(crop);
+      const landmarks = points.shiftBy(x, y);
+      const aligned = landmarks.align(null, { useDlibAlignment: true });
+      const [input] = await faceapi.extractFaces(frame, [aligned]);
+      const descriptor = await faceapi.computeFaceDescriptor(input);
+      if (descriptor.length !== 128 || !descriptor.every(Number.isFinite)) throw new Error('Invalid embedding');
+      return { success: true, descriptor: Array.from(descriptor), landmarks,
+        box: { x, y, width, height }, score: confidence / 100,
+        rotationAngle: 0, timeMs: Date.now() - start };
     } catch (error) {
-      console.error('❌ [FACE-DETECT-ERROR]:', error.message);
-      return { success: false, message: `Face detection failed: ${error.message}` };
+      console.error('[FACE-RECOGNITION]', error.message);
+      return { success: false, message: 'Could not process the camera frame.' };
     }
   }
 
@@ -922,7 +661,7 @@ class FaceRecognitionService {
    * Primary Face Verification Method
    * Compares incoming camera image against stored 128-d master embedding
    */
-  async verifyFace(userId, imageBuffer, threshold = VERIFY_MIN_SIMILARITY_PERCENT) {
+  async verifyFace(userId, imageBuffer, faceBox, threshold = VERIFY_MIN_SIMILARITY_PERCENT) {
     // `threshold` is the MINIMUM SIMILARITY PERCENT required for a match (default 50).
     const startTime = Date.now();
     const timestamp = new Date().toISOString();
@@ -943,6 +682,7 @@ class FaceRecognitionService {
       }
       console.log(`✅ [FACE-VERIFY-STEP 1/5] Payload validated: ${imageBuffer.length} bytes`);
 
+      await this.initialize();
       // Step 2: Retrieve enrolled face descriptor
       const storedFace = await this.getFaceEntry(userId);
       if (!storedFace || !storedFace.descriptor) {
@@ -965,25 +705,25 @@ class FaceRecognitionService {
         console.warn(`⚠️ [FACE-VERIFY] Template for ${userId} was captured with "${storedFace.modelVersion}" but this server uses "${FACE_MODEL_VERSION}" — re-enrollment recommended`);
       }
 
-      // Step 3: Face detection & landmark extraction on camera frame
-      console.log(`⏳ [FACE-VERIFY-STEP 3/5] Detecting face using the verification fallback passes...`);
-      const detectionResult = await this.detectFace(imageBuffer, false);
+      // Step 3: Landmark alignment & embedding extraction on camera frame
+      console.log(`⏳ [FACE-VERIFY-STEP 3/5] Aligning hardware face box and computing descriptor...`);
+      const recognitionResult = await this.describeFace(imageBuffer, faceBox);
 
-      if (!detectionResult.success) {
-        console.warn(`⚠️ [FACE-VERIFY-STEP 3/5] Camera frame detection failed: ${detectionResult.message}`);
+      if (!recognitionResult.success) {
+        console.warn(`⚠️ [FACE-VERIFY-STEP 3/5] Frame processing failed: ${recognitionResult.message}`);
         return {
           success: false,
           faceDetected: false,
           retryable: true,
-          message: detectionResult.message,
+          message: recognitionResult.message,
         };
       }
 
-      console.log(`✅ [FACE-VERIFY-STEP 3/5] Face detected at ${detectionResult.rotationAngle}° (score: ${detectionResult.score?.toFixed(4)})`);
+      console.log(`✅ [FACE-VERIFY-STEP 3/5] Face aligned at ${recognitionResult.rotationAngle}° (score: ${recognitionResult.score?.toFixed(4)})`);
 
       // Step 4: Euclidean distance vector calculation
       console.log(`⏳ [FACE-VERIFY-STEP 4/5] Calculating 128-d Euclidean distance against master template...`);
-      const distance = this.euclideanDistance(storedFace.descriptor, detectionResult.descriptor);
+      const distance = this.euclideanDistance(storedFace.descriptor, recognitionResult.descriptor);
       // Single source of truth: similarity on a 0..1.0 distance scale.
       const similarity = this._similarityFromDistance(distance);
       const similarityPercent = (similarity * 100).toFixed(1);
@@ -1001,7 +741,7 @@ class FaceRecognitionService {
       console.log(`   Confidence Score   : ${(confidence * 100).toFixed(1)}%`);
 
       // Step 5: Face plausibility check (advisory — vetoes only degenerate geometry)
-      const liveness = this.evaluateLiveness(detectionResult.landmarks, detectionResult.box);
+      const liveness = this.evaluateLiveness(recognitionResult.landmarks, recognitionResult.box);
       console.log(`   👁️ [PLAUSIBILITY] Score: ${(liveness.score * 100).toFixed(0)}% | EAR: ${liveness.ear} | BoxRatio: ${liveness.boxRatio} | Symmetry: ${liveness.symmetry} | Pass: ${liveness.isLive ? 'YES' : 'DEGENERATE'}`);
 
       // Step 6: Decision & Result
@@ -1016,7 +756,7 @@ class FaceRecognitionService {
         marginal: isMarginal,
         // The firmware uses this to keep sampling instead of showing a hard
         // denial on a frame that simply caught the user mid-blink.
-        retryable: isMarginal || (!isMatch && detectionResult.score < 0.5),
+        retryable: isMarginal || (!isMatch && recognitionResult.score < 0.5),
         message: finalApproved
           ? `Face verified successfully (${similarityPercent}% similarity)`
           : (!isMatch
@@ -1034,14 +774,14 @@ class FaceRecognitionService {
           score: liveness.score,
           ear: liveness.ear,
         },
-        rotationAngle: detectionResult.rotationAngle,
-        score: detectionResult.score,
+        rotationAngle: recognitionResult.rotationAngle,
+        score: recognitionResult.score,
         timeMs: totalElapsed,
-        box: detectionResult.box ? {
-          x: Math.round(detectionResult.box.x),
-          y: Math.round(detectionResult.box.y),
-          w: Math.round(detectionResult.box.width),
-          h: Math.round(detectionResult.box.height),
+        box: recognitionResult.box ? {
+          x: Math.round(recognitionResult.box.x),
+          y: Math.round(recognitionResult.box.y),
+          w: Math.round(recognitionResult.box.width),
+          h: Math.round(recognitionResult.box.height),
         } : null,
       };
 
@@ -1095,7 +835,7 @@ class FaceRecognitionService {
    * frame caught a different expression). Only once enough mutually consistent
    * samples exist is an averaged template persisted.
    */
-  async enrollFaceFromHardware(userId, imageBuffer) {
+  async enrollFaceFromHardware(userId, imageBuffer, faceBox) {
     if (!userId || typeof userId !== 'string') {
       return { success: false, message: 'Invalid user ID' };
     }
@@ -1123,7 +863,7 @@ class FaceRecognitionService {
 
     session.lastFrameAt = now;
 
-    const result = await this.detectFace(imageBuffer, true);
+    const result = await this.describeFace(imageBuffer, faceBox);
     const boxOut = result.box ? {
       x: Math.round(result.box.x),
       y: Math.round(result.box.y),
@@ -1282,12 +1022,12 @@ class FaceRecognitionService {
   }
 
   // Single-buffer enrollment
-  async enrollFace(userId, imageBuffer) {
+  async enrollFace(userId, imageBuffer, faceBox) {
     if (!imageBuffer) return { success: false, message: 'No image provided' };
-    return this.enrollFaceMultiSample(userId, [imageBuffer]);
+    return this.enrollFaceMultiSample(userId, [imageBuffer], [faceBox]);
   }
 
-  async enrollFaceMultiSample(userId, imageBuffers) {
+  async enrollFaceMultiSample(userId, imageBuffers, faceBoxes = []) {
     console.log(`\n📝 [ENROLL-MULTI-SAMPLE] User: ${userId} (${imageBuffers.length} sample(s))`);
     try {
       const validDescriptors = [];
@@ -1296,7 +1036,7 @@ class FaceRecognitionService {
       let lastBox = null;
 
       for (let i = 0; i < imageBuffers.length; i++) {
-        const result = await this.detectFace(imageBuffers[i], true);
+        const result = await this.describeFace(imageBuffers[i], faceBoxes[i]);
         if (result.box) lastBox = result.box;
         if (result.success) {
           validDescriptors.push(result.descriptor);

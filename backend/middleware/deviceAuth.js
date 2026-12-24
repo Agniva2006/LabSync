@@ -112,9 +112,7 @@ function pruneNonces(now) {
  * The supported hook is body-parser's `verify` callback, which receives the
  * exact bytes that were parsed. Server.js passes this to express.json().
  *
- * Multipart uploads are deliberately excluded: hashing a multi-megabyte JPEG on
- * a microcontroller is impractical, so those routes use requireDeviceAuth
- * (identity + freshness) instead of a full body signature.
+ * Face uploads build a signed payload from the parsed fields and JPEG digest.
  */
 function captureRawBody(rawBuffer) {
   if (rawBuffer === undefined || rawBuffer === null) {
@@ -124,10 +122,10 @@ function captureRawBody(rawBuffer) {
 }
 
 /** Verify a full device signature. Attaches req.device. */
-function verifyDeviceSignature(req, res, next) {
+function verifyDeviceSignature(req, res, next, requireSignature = false) {
   loadDevices();
 
-  const isEnforced = process.env.ENFORCE_DEVICE_AUTH === 'true';
+  const isEnforced = requireSignature || process.env.ENFORCE_DEVICE_AUTH === 'true';
 
   if (devices.size === 0) {
     if (isEnforced) {

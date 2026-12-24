@@ -6,8 +6,8 @@ const { JWT_SECRET } = require('../middleware/authMiddleware');
 const { validateRequest, schemas } = require('../middleware/validationMiddleware');
 const { getSheetData, appendRow, findRowIndex, updateRow, allocateUserId } = require('../services/sheetsService');
 const { createNotification } = require('../services/notificationService');
-const otpService = require('../services/otpService');
-const { sendOtpEmail } = require('../services/emailService');
+const { google } = require('googleapis');
+const googleClient = new google.auth.OAuth2();
 const rateLimit = require('express-rate-limit');
 
 // ==================== RATE LIMITER ====================
@@ -19,16 +19,74 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// ==================== POST /api/auth/register ====================
-router.post('/register', authLimiter, validateRequest(schemas.register), async (req, res) => {
+async function verifyGoogle(req, res, next) {
+  const audience = process.env.GOOGLE_WEB_CLIENT_ID?.trim();
+  if (!audience) return res.status(503).json({ success: false, message: 'Google sign-in is not configured.' });
   try {
-    const { name, email, password, department, role } = req.body;
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!(await otpService.hasVerifiedRegistration(normalizedEmail))) {
-      return res.status(403).json({ success: false, message: 'Verify your email with a code before creating an account.' });
+    const idToken = req.body?.idToken;
+    if (typeof idToken !== 'string' || !idToken || idToken.length > 8192) throw new Error();
+    const ticket = await googleClient.verifyIdToken({ idToken, audience });
+    const claims = ticket.getPayload();
+    const email = claims.email?.trim().toLowerCase();
+    if (!claims.sub || claims.email_verified !== true || !email ||
+        (!email.endsWith('@gmail.com') && !claims.hd)) throw new Error();
+    req.googleEmail = email;
+  } catch {
+    return res.status(401).json({ success: false, message: 'Use a verified Gmail or Google Workspace account.' });
+  }
+  next();
+}
+
+function issueSession(res, user) {
+  const userId = user.userid || user.userId;
+  const userName = user.username || user.name;
+  const role = user.role || 'user';
+
+  // Issue JWT
+  const token = jwt.sign(
+    { userId, role, email: user.email, name: userName },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+
+  console.log(`✅ User logged in: ${userName} (${userId}) [role: ${role}]`);
+
+  res.status(200).json({
+    success: true,
+    message: 'Login successful',
+    token,
+    user: {
+      userId,
+      name: userName,
+      email: user.email,
+      role,
+      department: user.department || '',
+      faceStatus: user.facestatus || user.faceStatus || 'NOT_ENROLLED',
+      fingerprintId: user.fingerprintid || user.fingerprintId || '',
+    },
+  });
+}
+
+router.post('/google', authLimiter, verifyGoogle, async (req, res) => {
+  try {
+    const users = await getSheetData('USERS');
+    const user = users.find(u => u.email?.trim().toLowerCase() === req.googleEmail);
+    if (!user) return res.status(404).json({ success: false, message: 'Create a LabSync account first.' });
+    return issueSession(res, user);
+  } catch {
+    return res.status(503).json({ success: false, message: 'Could not load account.' });
+  }
+});
+
+// ==================== POST /api/auth/register ====================
+router.post('/register', authLimiter, validateRequest(schemas.register), verifyGoogle, async (req, res) => {
+  try {
+    const { name, password, department } = req.body;
+    const email = req.googleEmail;
+    if (req.body.email.trim().toLowerCase() !== email) {
+      return res.status(403).json({ success: false, message: 'Use the email of the selected Google account.' });
     }
-    
-    // Check duplicate email
+
     const users = await getSheetData('USERS');
     const existing = users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
     if (existing) {
@@ -41,7 +99,6 @@ router.post('/register', authLimiter, validateRequest(schemas.register), async (
     // later the sensor matching that slot resolved to this unrelated account.
     // The real slot is assigned by the hardware during enrollment
     // (enrollment-complete) and written to Sheets there.
-    const nextFpId = ''; // assigned by hardware during ESP32 enrollment
 
     // Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -68,11 +125,6 @@ router.post('/register', authLimiter, validateRequest(schemas.register), async (
     if (!savedUser?.success) {
       return res.status(503).json({ success: false, message: 'Could not save the new user to Google Sheets. Please retry.' });
     }
-    const verificationConsumed = await otpService.consumeRegistrationVerification(normalizedEmail);
-    if (!verificationConsumed.success) {
-      console.error(`[OTP] Account ${userId} was saved but its verification record could not be consumed.`);
-    }
-
     // Issue JWT with assignedRole
     const token = jwt.sign(
       { userId, role: assignedRole, email, name },
@@ -153,33 +205,7 @@ router.post('/login', authLimiter, validateRequest(schemas.login), async (req, r
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
-    const userId = user.userid || user.userId;
-    const userName = user.username || user.name;
-    const role = user.role || 'user';
-
-    // Issue JWT
-    const token = jwt.sign(
-      { userId, role, email: user.email, name: userName },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    console.log(`✅ User logged in: ${userName} (${userId}) [role: ${role}]`);
-
-    res.status(200).json({
-      success: true,
-      message: 'Login successful',
-      token,
-      user: {
-        userId,
-        name: userName,
-        email: user.email,
-        role,
-        department: user.department || '',
-        faceStatus: user.facestatus || user.faceStatus || 'NOT_ENROLLED',
-        fingerprintId: user.fingerprintid || user.fingerprintId || '',
-      },
-    });
+    return issueSession(res, user);
   } catch (error) {
     console.error('❌ Login error:', error);
     res.status(500).json({ success: false, message: error.message || 'Login failed' });
@@ -278,113 +304,6 @@ router.get('/me', async (req, res) => {
     });
   } catch (error) {
     res.status(401).json({ success: false, message: 'Invalid token' });
-  }
-});
-
-// ==================== POST /api/auth/send-otp ====================
-router.post('/send-otp', authLimiter, async (req, res) => {
-  try {
-    const { email, purpose = 'login' } = req.body;
-    const normalizedEmail = String(email || '').trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-      return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
-    }
-    if (!['login', 'register'].includes(purpose)) {
-      return res.status(400).json({ success: false, message: 'Invalid OTP purpose' });
-    }
-
-    const users = await getSheetData('USERS');
-    const user = users.find(u => (u.email || '').trim().toLowerCase() === normalizedEmail);
-    if (purpose === 'login' && !user) {
-      return res.status(404).json({ success: false, message: 'No registered account found with this email' });
-    }
-    if (purpose === 'register' && user) {
-      return res.status(409).json({ success: false, message: 'Email already registered. Please sign in instead.' });
-    }
-
-    const issued = await otpService.issueCode(normalizedEmail, purpose);
-    try {
-      await sendOtpEmail(normalizedEmail, issued.code, purpose);
-    } catch (deliveryError) {
-      await otpService.failDelivery(normalizedEmail, purpose).catch(error => {
-        console.error(`[OTP] Could not mark undelivered code: ${error.message}`);
-      });
-      console.error(`[OTP] Delivery failed for ${normalizedEmail}: ${deliveryError.message}`);
-      return res.status(503).json({
-        success: false,
-        message: deliveryError.message,
-      });
-    }
-
-    res.json({
-      success: true,
-      message: purpose === 'register' ? 'Verification code sent to your email.' : 'Sign-in code sent to your email.',
-      expiresInSeconds: 300,
-    });
-  } catch (error) {
-    console.error('❌ Error issuing OTP:', error);
-    res.status(503).json({ success: false, message: 'OTP service is temporarily unavailable.' });
-  }
-});
-
-// ==================== POST /api/auth/verify-otp ====================
-router.post('/verify-otp', authLimiter, async (req, res) => {
-  try {
-    const { email, otp, purpose = 'login' } = req.body;
-    const normalizedEmail = String(email || '').trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || !/^\d{6}$/.test(String(otp || '').trim())) {
-      return res.status(400).json({ success: false, message: 'Email and OTP are required' });
-    }
-    if (!['login', 'register'].includes(purpose)) {
-      return res.status(400).json({ success: false, message: 'Invalid OTP purpose' });
-    }
-
-    const verification = await otpService.verifyCode(normalizedEmail, purpose, otp);
-    if (!verification.success) {
-      return res.status(400).json({ success: false, message: verification.message });
-    }
-
-    if (purpose === 'register') {
-      return res.status(200).json({ success: true, message: 'Email verified. Complete registration.' });
-    }
-
-    // Fetch user details
-    const users = await getSheetData('USERS');
-    const user = users.find(u => (u.email || '').toLowerCase() === normalizedEmail);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found' });
-    }
-
-    const userId = user.userid || user.userId;
-    const userName = user.username || user.name;
-    const role = user.role || 'user';
-
-    // Issue JWT Token
-    const token = jwt.sign(
-      { userId, role, email: user.email, name: userName },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    console.log(`✅ Email OTP login successful for: ${userName} (${userId})`);
-
-    res.status(200).json({
-      success: true,
-      message: 'OTP verified successfully',
-      token,
-      user: {
-        userId,
-        name: userName,
-        email: user.email,
-        role,
-        department: user.department || '',
-        faceStatus: user.facestatus || user.faceStatus || 'NOT_ENROLLED',
-        fingerprintId: user.fingerprintid || user.fingerprintId || '',
-      },
-    });
-  } catch (error) {
-    console.error('❌ Error verifying OTP:', error);
-    res.status(500).json({ success: false, message: 'Failed to verify OTP' });
   }
 });
 

@@ -126,15 +126,15 @@ enum UiStage { UI_STAGE_NONE, UI_STAGE_PRINT, UI_STAGE_FACE, UI_STAGE_ACCESS };
 // ============================================================
 // WiFi / lab configuration
 // ============================================================
-const char *WIFI_SSID = "Arun";
-const char *WIFI_PASSWORD = "4064097a";
+#include "labsync_secrets.h"
+
 const char *DEFAULT_SERVER_URL = "https://labsync-460952407297.asia-south1.run.app";
 String activeServerUrl = DEFAULT_SERVER_URL;
 const char *CAMERA_MDNS_NAME = "esp32cam";
 const char *CAMERA_IP_FALLBACK = "esp32cam";
 const char *ROOM_ID = "ROOM-001";
 const char *DEVICE_ID = "test-esp32-01";
-const char *DEVICE_SECRET = "test-device-secret";
+
 
 unsigned long long epochMs() {
   struct timeval now = {};

@@ -52,6 +52,7 @@
     Camera XCLK = stopped
     Framebuffer = released
   ============================================================
+  here we are using esp cam version "ESP32-CAM	2.0.17" because we where getting error {Compilation error: #error "LabSync face detection requires ESP32-CAM Arduino-ESP32 2.0.17 (legacy ESP-DL HumanFaceDetectMSR01). Select AI Thinker ESP32-CAM, enable PSRAM and Huge APP."}
 */
 
 #include <Arduino.h>
@@ -62,6 +63,12 @@
 #include <WiFiClientSecure.h>
 
 #include "esp_camera.h"
+#include "img_converters.h"
+#include <new>
+#if !__has_include("human_face_detect_msr01.hpp")
+#error "LabSync face detection requires ESP32-CAM Arduino-ESP32 2.0.17 (legacy ESP-DL HumanFaceDetectMSR01). Select AI Thinker ESP32-CAM, enable PSRAM and Huge APP."
+#endif
+#include "human_face_detect_msr01.hpp"
 #include "esp_err.h"
 #include "esp_http_server.h"
 #include <atomic>
@@ -75,8 +82,8 @@
 // WIFI SETTINGS
 // ============================================================
 
-const char *WIFI_SSID = "Arun"; // REQUIRED: must match Main ESP32
-const char *WIFI_PASSWORD = "4064097a"; // REQUIRED: must match Main ESP32
+#include "labsync_secrets.h"
+
 
 // ============================================================
 // OPTIONAL BACKEND REGISTRATION
@@ -206,7 +213,7 @@ httpd_uri_t streamUri = {};
 std::atomic<bool> streamStopRequested{true};
 std::atomic<bool> streamClientActive{false};
 std::atomic<uint32_t> cameraStreamGeneration{0};
-constexpr uint32_t MJPEG_FRAME_INTERVAL_MS = 80; // Upper pacing target, not a measured FPS.
+constexpr uint32_t MJPEG_FRAME_INTERVAL_MS = 90; // Match reference pacing; not a guaranteed FPS.
 
 // Main ESP32 sends a UDP lease while its preview session is open.
 std::atomic<uint32_t> cameraLastLease{0};
@@ -214,6 +221,122 @@ std::atomic<uint32_t> cameraLastFrame{0};
 std::atomic<bool> cameraSleepPending{false};
 constexpr uint32_t CAMERA_IDLE_TIMEOUT_MS = 25000;
 constexpr size_t MAX_STREAM_JPEG_BYTES = 16000;
+// Use the working reference's QVGA RGB888 input and MSR01 parameters.
+// Decode only sampled frames on the dedicated detector task. JPEG stays
+// unchanged for TFT preview and server recognition.
+constexpr uint32_t FACE_REST_MS = 850; // rest AFTER each inference; never run every preview frame
+constexpr uint32_t FACE_RESULT_MAX_AGE_MS = 3000;
+constexpr int DETECT_W = 320, DETECT_H = 240;
+constexpr size_t DETECT_RGB_BYTES = DETECT_W * DETECT_H * 3;
+constexpr float FACE_SCORE = 0.20F;
+constexpr float FACE_RESIZE_SCALE = 0.30F;
+enum DetectionState { DET_EMPTY, DET_WRITING, DET_WORKING, DET_READY };
+struct LocalDetection {
+  int count = -1, x = 0, y = 0, w = 0, h = 0;
+  unsigned score = 0;
+};
+static std::atomic<int> detectState{DET_EMPTY};
+static std::atomic<bool> detectAvailable{false};
+static TaskHandle_t detectTask = nullptr;
+static uint8_t *detectJpeg = nullptr;
+static uint8_t *detectRgb = nullptr;
+static size_t detectLength = 0;
+static uint32_t detectGeneration = 0, detectCapturedAt = 0;
+static std::atomic<uint32_t> detectLastDone{0}, detectRestFor{FACE_REST_MS};
+static LocalDetection detectResult;
+static bool takeDetection(uint8_t *jpeg, size_t &length, LocalDetection &r, uint32_t generation, uint32_t &age);
+static void faceDetectorWorker(void *parameter) {
+  (void)parameter;
+  // MSR01 only, initialized once. No second stage or local recognition.
+  HumanFaceDetectMSR01 detector(FACE_SCORE, 0.5F, 10, FACE_RESIZE_SCALE);
+  detectAvailable.store(true);
+  Serial.printf("[LOCAL-FACE] MSR01 ready: QVGA RGB888, score=%.2f scale=%.2f\n",
+                FACE_SCORE, FACE_RESIZE_SCALE);
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (detectState.load() != DET_WORKING) continue;
+    LocalDetection r;
+    const uint32_t start = millis();
+    if (cameraEnabled.load() && !streamStopRequested.load() && detectGeneration == cameraStreamGeneration.load() &&
+        fmt2rgb888(detectJpeg, detectLength, PIXFORMAT_JPEG, detectRgb)) {
+      auto &faces = detector.infer(detectRgb, {DETECT_H, DETECT_W, 3});
+      // Keep the actual candidate count for the existing single-face safety
+      // rule. Box coordinates are already on the original QVGA JPEG.
+      r.count = min(static_cast<int>(faces.size()), 10);
+      if (r.count == 1) {
+        const auto &f = faces.front();
+        if (f.box.size() >= 4) {
+          const int x1 = constrain(f.box[0], 0, DETECT_W - 1);
+          const int y1 = constrain(f.box[1], 0, DETECT_H - 1);
+          const int x2 = constrain(f.box[2], 0, DETECT_W - 1);
+          const int y2 = constrain(f.box[3], 0, DETECT_H - 1);
+          if (x2 > x1 && y2 > y1) {
+            r.x = x1; r.y = y1; r.w = x2 - x1 + 1; r.h = y2 - y1 + 1;
+            r.score = f.score >= 0.0f && f.score <= 1.0f ?
+                static_cast<unsigned>(f.score * 100.0f + 0.5f) : 0;
+          } else r.count = -1;
+        } else r.count = -1;
+      }
+    } else if (cameraEnabled.load() && !streamStopRequested.load() &&
+               detectGeneration == cameraStreamGeneration.load()) {
+      Serial.println("[LOCAL-FACE] JPEG-to-RGB888 conversion failed");
+    }
+    detectResult = r;
+    const uint32_t inferenceMs = millis() - start;
+    detectRestFor.store(max(FACE_REST_MS, min(static_cast<uint32_t>(2500), inferenceMs * 2U)));
+    detectLastDone.store(millis());
+    // Generation guards against a late result from an earlier camera session.
+    detectState.store(DET_READY);
+    Serial.printf("[LOCAL-FACE] faces=%d score=%u box=%d,%d,%d,%d detect=%lu ms rest=%lu ms\n",
+                  r.count, r.score, r.x, r.y, r.w, r.h,
+                  (unsigned long)inferenceMs, (unsigned long)detectRestFor.load());
+  }
+}
+static bool initFaceDetector() {
+  if (detectTask) return true;
+  if (!psramFound()) { Serial.println("[LOCAL-FACE] PSRAM is required"); return false; }
+  detectJpeg = static_cast<uint8_t *>(heap_caps_malloc(MAX_STREAM_JPEG_BYTES,
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  detectRgb = static_cast<uint8_t *>(heap_caps_malloc(DETECT_RGB_BYTES,
+                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!detectJpeg || !detectRgb) {
+    free(detectJpeg); free(detectRgb);
+    detectJpeg = nullptr; detectRgb = nullptr;
+    Serial.println("[LOCAL-FACE] PSRAM allocation failed");
+    return false;
+  }
+  // Keep inference on the application core, separate from the stream server.
+  if (xTaskCreatePinnedToCore(faceDetectorWorker, "localFace", 12288, nullptr, 1,
+                             &detectTask, 1) != pdPASS) {
+    free(detectJpeg); free(detectRgb);
+    detectJpeg = nullptr; detectRgb = nullptr; detectTask = nullptr;
+    Serial.println("[LOCAL-FACE] Could not create detector task");
+    return false;
+  }
+  return true;
+}
+static void queueDetection(const uint8_t *jpeg, size_t len, uint32_t generation, uint32_t capturedAt) {
+  if (!detectAvailable.load() || !detectTask || !len || len > MAX_STREAM_JPEG_BYTES) return;
+  if (detectLastDone.load() && millis() - detectLastDone.load() < detectRestFor.load()) return;
+  int expected = DET_EMPTY;
+  if (!detectState.compare_exchange_strong(expected, DET_WRITING)) return;
+  memcpy(detectJpeg, jpeg, len);
+  detectLength = len; detectGeneration = generation; detectCapturedAt = capturedAt;
+  detectState.store(DET_WORKING);
+  xTaskNotifyGive(detectTask);
+}
+static bool takeDetection(uint8_t *jpeg, size_t &length, LocalDetection &r,
+                          uint32_t generation, uint32_t &age) {
+  if (detectState.load() != DET_READY) return false;
+  age = millis() - detectCapturedAt;
+  const bool sameSession = detectGeneration == generation;
+  const bool current = sameSession && age <= FACE_RESULT_MAX_AGE_MS;
+  if (current) { length = detectLength; memcpy(jpeg, detectJpeg, length); r = detectResult; }
+  else if (sameSession) Serial.printf("[LOCAL-FACE] Stale result discarded: age=%lu ms\n",
+                                     (unsigned long)age);
+  detectState.store(DET_EMPTY);
+  return current;
+}
 TaskHandle_t cameraRegistrationTask = nullptr;
 std::atomic<bool> cameraRegistrationRequested{false};
 uint32_t lastCameraReconnect = 0;
@@ -254,12 +377,20 @@ esp_err_t streamHandler(httpd_req_t *req) {
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   esp_err_t result = ESP_OK;
-  uint32_t frames = 0, statsAt = millis(), lastValid = millis();
+  const uint32_t streamStartedAt = millis();
+  uint32_t frames = 0, statsAt = streamStartedAt, lastValid = streamStartedAt;
+  uint32_t oversized = 0;
+  bool firstSent = false;
   while (cameraEnabled.load() && !streamStopRequested.load() && generation == cameraStreamGeneration.load() &&
          WiFi.status() == WL_CONNECTED) {
     const uint32_t started = millis();
     size_t length = 0;
-    {
+    LocalDetection local;
+    uint32_t age = 0, capturedAt = 0;
+    bool detectionCandidate = false;
+    bool tagged = takeDetection(copy, length, local, generation, age);
+    if (!tagged) {
+      if (!detectAvailable.load()) local.count = -2; // model unavailable/starting
       CameraGuard guard(1200);
       if (!guard.locked()) { result = ESP_ERR_TIMEOUT; break; }
       if (!cameraEnabled.load() || generation != cameraStreamGeneration.load()) break;
@@ -267,28 +398,54 @@ esp_err_t streamHandler(httpd_req_t *req) {
       if (!frame) { result = ESP_FAIL; cameraSleepPending.store(true); break; }
       if (frame->len <= MAX_STREAM_JPEG_BYTES && frame->len >= 4) {
         length = frame->len; memcpy(copy, frame->buf, length);
-        cameraLastFrame.store(millis()); lastValid = millis();
+        capturedAt = millis();
+        cameraLastFrame.store(capturedAt); lastValid = capturedAt;
+        detectionCandidate = frame->width == DETECT_W && frame->height == DETECT_H &&
+                             frame->format == PIXFORMAT_JPEG;
       } else {
         // Drop intact oversized JPEG and ask sensor for stronger compression.
+        ++oversized;
+        if (oversized == 1 || oversized % 20 == 0)
+          Serial.printf("[MJPEG] Dropped JPEG: %u bytes (limit %u)\n",
+                        unsigned(frame->len), unsigned(MAX_STREAM_JPEG_BYTES));
         sensor_t *sensor = esp_camera_sensor_get();
         if (sensor && sensor->status.quality < 40) sensor->set_quality(sensor, sensor->status.quality + 2);
       }
       esp_camera_fb_return(frame);
     } // Camera mutex released BEFORE slow socket transmission.
     if (length) {
-      char part[128];
+      char part[256];
       const int count = snprintf(part, sizeof(part),
-          "\r\n--LabSyncFrameBoundary\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", unsigned(length));
+          "\r\n--LabSyncFrameBoundary\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n"
+          "X-Lab-Face: %d,%d,%d,%d,%d,%u,%lu\r\n\r\n", unsigned(length),
+          local.count, local.x, local.y, local.w, local.h, local.score, (unsigned long)age);
+      if (count <= 0 || count >= static_cast<int>(sizeof(part))) { result = ESP_FAIL; break; }
       result = httpd_resp_send_chunk(req, part, count);
       if (result == ESP_OK) result = httpd_resp_send_chunk(req, reinterpret_cast<const char *>(copy), length);
       if (result != ESP_OK) break;
       ++frames;
+      // Send live video first; expensive model startup never blocks the first
+      // JPEG. Once ready, sample the exact unmodified JPEG just transmitted.
+      if (!firstSent) {
+        firstSent = true;
+        Serial.printf("[MJPEG] First JPEG sent after %lu ms (%u bytes)\n",
+                      (unsigned long)(millis() - streamStartedAt), unsigned(length));
+        if (!initFaceDetector()) Serial.println("[LOCAL-FACE] Detector unavailable; preview continues");
+      }
+      if (!tagged && detectionCandidate && cameraEnabled.load() &&
+          !streamStopRequested.load() && generation == cameraStreamGeneration.load())
+        queueDetection(copy, length, generation, capturedAt);
+      // Successful delivery proves a live client: renew the existing 25-second lease.
+      cameraLastLease.store(millis());
+      lastValid = millis();
     }
     if (uint32_t(millis() - lastValid) >= 6000) { result = ESP_FAIL; cameraSleepPending.store(true); break; }
     const uint32_t now = millis();
     if (uint32_t(now - statsAt) >= 5000) {
-      Serial.printf("[MJPEG] send=%.1f fps heap=%u\n", frames * 1000.0f / (now - statsAt), ESP.getFreeHeap());
-      statsAt = now; frames = 0;
+      Serial.printf("[MJPEG] send=%.1f fps dropped=%lu heap=%u psram=%u\n",
+                    frames * 1000.0f / (now - statsAt), (unsigned long)oversized,
+                    ESP.getFreeHeap(), ESP.getFreePsram());
+      statsAt = now; frames = 0; oversized = 0;
     }
     const uint32_t elapsed = millis() - started;
     vTaskDelay(pdMS_TO_TICKS(elapsed < MJPEG_FRAME_INTERVAL_MS ? MJPEG_FRAME_INTERVAL_MS - elapsed : 1));
@@ -308,11 +465,12 @@ bool startStreamServer() {
   config.max_uri_handlers = 2;
   config.max_open_sockets = 2;
   config.lru_purge_enable = true;
-  // MJPEG is an intentionally long-lived response. Give each multipart frame
-  // enough time to cross a congested Wi-Fi link instead of dropping the stream
-  // mid-JPEG and forcing the main ESP32 to reconnect repeatedly.
-  config.send_wait_timeout = 10;
-  config.recv_wait_timeout = 10;
+  // Match the reference's bounded socket waits so an abandoned stream is
+  // less likely to delay a new client after the next camera wake.
+  // Core 0 handles streaming; the low-priority face worker runs on core 1.
+  config.core_id = 0;
+  config.send_wait_timeout = 5;
+  config.recv_wait_timeout = 5;
   config.stack_size = 6144;
   if (httpd_start(&streamServer, &config) != ESP_OK) return false;
   streamUri.uri = "/stream";
@@ -502,9 +660,10 @@ bool initializeCamera()
     Serial.println("PSRAM detected");
 
     config.jpeg_quality = CAMERA_JPEG_QUALITY;
-    config.fb_count = 2;
+    // Reference configuration: one buffer, no continuous multi-buffer capture.
+    config.fb_count = 1;
     config.fb_location = CAMERA_FB_IN_PSRAM;
-    config.grab_mode = CAMERA_GRAB_LATEST;
+    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   }
   else
   {
@@ -676,6 +835,8 @@ esp_err_t startHandler(httpd_req_t *req)
 
   // Validate ONE frame. The driver can wait seconds for a frame.
   // Never report ACTIVE when the sensor initializes but produces no image.
+  Serial.printf("[WAKE] Sensor initialization took %lu ms\n", millis() - startedAt);
+  const uint32_t firstFrameAt = millis();
   camera_fb_t *firstFrame = esp_camera_fb_get();
   if (firstFrame == nullptr)
   {
@@ -689,6 +850,7 @@ esp_err_t startHandler(httpd_req_t *req)
   cameraLastLease.store(millis());
   cameraLastFrame.store(millis());
 
+  Serial.printf("[WAKE] First-frame wait %lu ms\n", (unsigned long)(millis() - firstFrameAt));
   Serial.printf("Camera ACTIVE, wake took %lu ms\n", millis() - startedAt);
   return sendText(req, "CAMERA_ON");
 }
@@ -1010,7 +1172,7 @@ bool startMDNS()
 // ============================================================
 
 void connectWiFi() {
-  WiFi.mode(WIFI_STA); WiFi.setSleep(false);
+  WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(true); WiFi.setSleep(false);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   lastCameraReconnect = millis();
   Serial.println("[WIFI] Connection requested; local startup continues");
@@ -1089,7 +1251,7 @@ void loop() {
       Serial.println("[WIFI] Disconnected");
     }
     if (uint32_t(now - lastCameraReconnect) >= 5000) {
-      lastCameraReconnect = now; WiFi.disconnect(); WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+      lastCameraReconnect = now; WiFi.reconnect();
     }
   } else {
     if (!wasConnected) {
@@ -1106,11 +1268,4 @@ void loop() {
   wasConnected = connected;
   maintainCameraStandby();
   delay(30);
-}
-
-
-  // Nothing continuously captures here.
-  // Camera hardware remains powered down until /start or /capture.
-
-  delay(100);
 }

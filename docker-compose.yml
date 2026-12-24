@@ -10,12 +10,13 @@ services:
     environment:
       - PORT=5000
       - NODE_ENV=production
-      - JWT_SECRET=labsync_super_secure_jwt_secret_key_2026_production
+      - JWT_SECRET=${JWT_SECRET}
       - SPREADSHEET_ID=1swE1x8y7xNFaPFZovR9BJ6usq7baM3gGkXqNI8cgWmI
       # Google Sheets is the single durable database — no local db fallback.
       # GOOGLE_CREDENTIALS must be provided (service-account JSON content).
+      - GOOGLE_WEB_CLIENT_ID=${GOOGLE_WEB_CLIENT_ID}
       - GOOGLE_CREDENTIALS=${GOOGLE_CREDENTIALS}
-      - FACE_DETECT_BUDGET_MS=4500
+      - DEVICE_SECRETS=${DEVICE_SECRETS}
       - ENFORCE_DEVICE_AUTH=true
       - REQUIRE_DEVICE_AUTH=true
     volumes:
