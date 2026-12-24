@@ -56,7 +56,7 @@ async function main() {
     user.userid   || user.userId   || '',
     user.username || user.name     || '',
     user.email                     || '',
-    user.password                  || '',
+    user.uin,
     user.role                      || 'user',
     user.department                || '',
     user.authorized_rooms          || '',

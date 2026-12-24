@@ -21,7 +21,7 @@ Welcome to **LabSync**! This document provides a complete technical reference fo
 ## 1. System Overview
 
 **LabSync** is an IoT laboratory access control and biometric management system. It provides:
-- **Dual Biometric Authentication**: Optical fingerprint scanning (Adafruit DSP sensor) paired with facial recognition (TensorFlow.js / SSD MobileNet v1).
+- **Dual Biometric Authentication**: Optical fingerprint scanning (Adafruit DSP sensor) paired with facial recognition (TensorFlow.js / hardware face boxes).
 - **Strict Hardware-Only Biometric Enrollment**: All fingerprint and facial biometric registrations are conducted exclusively at the physical ESP32 + ESP32-CAM door terminal (no mobile or web camera enrollment).
 - **Physical Access Control**: Low-latency 5V relay door triggers with automatic mechanical safety timers.
 - **Real-Time Monitoring & Telemetry**: Room access logs, night lockout enforcement, equipment borrowing, and device heartbeat monitoring.
@@ -88,7 +88,7 @@ LabSync-main/
 ├── hardware/                       # Microcontroller Firmware (Arduino C++)
 │   ├── FLASHING_GUIDE.md           # Step-by-step flashing instructions for lab personnel
 │   ├── ESP32_TFT_Fingerprint_Client/
-│   │   └── Esp32.ino              # v3.2 — Main room access board firmware (idle animation, mDNS + IP fallback)
+│   │   └── Esp32_Updated_Enrollment_Restored.ino              # v3.2 — Main room access board firmware (idle animation, mDNS + IP fallback)
 │   └── ESP32_CAM_Server/
 │       └── Camera.ino             # v3.0 — Low-power camera server (OV2640 power-down, modem sleep)
 │
@@ -121,7 +121,7 @@ LabSync uses a Google Spreadsheet (`LabSync DB`) as its primary database. Each t
 | **A** | `userId` | Unique user identifier (e.g. `USR-001`) |
 | **B** | `username` | User full name (e.g. `Milan Samanta`) |
 | **C** | `email` | User login email |
-| **D** | `password` | Bcrypt hashed password |
+| **D** | `UIN` | Unique numeric account identifier |
 | **E** | `role` | Access level (`admin` / `user`) |
 | **F** | `department` | Department (e.g. `Computer Science`) |
 | **G** | `authorized_rooms` | Comma-separated room access list (`ROOM-001,ROOM-002`) |
@@ -147,13 +147,13 @@ LabSync uses a Google Spreadsheet (`LabSync DB`) as its primary database. Each t
 ### Backend Node.js Service
 - **Express Server (`server.js`)**: Runs on port 5000. Uses CORS, JSON body parsers (50MB limit for image buffers), and global rate limiting.
 - **Biometric Engine (`faceService.js`)**:
-  - Uses `@vladmandic/face-api` (SSD MobileNet v1 + FaceLandmark68 + FaceRecognitionNet).
+  - Uses `@vladmandic/face-api` (hardware face boxes + FaceLandmark68 + FaceRecognitionNet).
   - Neural weights are loaded from `backend/models` on startup in **< 50ms**.
   - Includes a **4-way auto-rotation matrix** using `node-canvas` to evaluate 0°, 180° (inverted), 90°, and 270° orientations automatically.
   - Multi-sample descriptor averaging combines multiple captures into a master 128-float face embedding.
 
 ### Hardware Modules (ESP32 & ESP32-CAM)
-1. **ESP32 TFT & Fingerprint Client** (`Esp32.ino` v3.2):
+1. **ESP32 TFT & Fingerprint Client** (`Esp32_Updated_Enrollment_Restored.ino` v3.2):
    - Interfaced with Adafruit Optical Fingerprint Sensor over UART (57600 baud).
    - ILI9341 TFT display for real-time status, bounding box visualization, and idle animation.
    - Non-blocking HTTP polling loop fetches door unlock/enrollment commands every 3s.
@@ -188,7 +188,7 @@ cd backend
 npm install
 
 # Download face recognition models (if missing)
-node ../scratch/download_bin_models.js
+# Recognition weights are included in backend/models.
 
 # Start the server
 npm start
@@ -196,7 +196,7 @@ npm start
 *The server will boot on `http://localhost:5000`.*
 
 ### 2. Hardware Flashing
-1. **ESP32 TFT Client**: Open `hardware/ESP32_TFT_Fingerprint_Client/ESP32_TFT_Fingerprint_Client.ino` in Arduino IDE. Set Wi-Fi credentials (`WIFI_SSID`, `WIFI_PASSWORD`) and server IP (`SERVER_URL`). Select board **ESP32 Dev Module** and flash.
+1. **ESP32 TFT Client**: Open `hardware/ESP32_TFT_Fingerprint_Client/Esp32_Updated_Enrollment_Restored.ino` in Arduino IDE. Set Wi-Fi credentials (`WIFI_SSID`, `WIFI_PASSWORD`) and server IP (`SERVER_URL`). Select board **ESP32 Dev Module** and flash.
 2. **ESP32-CAM**: Open `hardware/ESP32_CAM_Server/ESP32_CAM_Server.ino` in Arduino IDE. Select board **AI Thinker ESP32-CAM**, enable PSRAM, and flash.
 
 ### 3. Frontend Flutter Setup

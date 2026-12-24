@@ -38,3 +38,7 @@ Thumbs.db
 *.pem
 hardware/ESP32_TFT_Fingerprint_Client/Esp32_Fan_Control_OR_logic1.ino
 hardware/**/labsync_secrets.h
+
+*.iml
+android/.kotlin/
+backend/*.err

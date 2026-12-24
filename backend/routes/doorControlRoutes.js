@@ -58,7 +58,7 @@ router.post('/start-enrollment', verifyToken, verifyAdmin, async (req, res) => {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    const assignedRole = role || user.role || 'user';
+    const assignedRole = user.role || 'user';
 
     // Clear any previous enrollment status for this user
     enrollmentStatus.delete(userId);

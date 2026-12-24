@@ -974,7 +974,7 @@ class _UserCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final name = user['name'] ?? 'Unknown User';
-    final email = user['email'] ?? 'No email';
+    final email = "${user['email'] ?? ''} ? UIN: ${user['uin'] ?? ''}";
     final role = user['role'] ?? 'user';
     final roleColor =
         role == 'admin' ? AppColors.neonPurple : AppColors.neonCyan;

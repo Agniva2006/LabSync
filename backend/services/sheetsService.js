@@ -5,8 +5,9 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 // ==================== DEFAULT DATABASE SCHEMA ====================
 
+const { columns, makeUin, planUsers, userRow } = require('./userSchema');
 const SHEET_HEADERS = {
-  USERS: ['userId', 'username', 'email', 'password', 'role', 'department', 'authorized_rooms', 'fingerprintId', 'faceDescriptor', 'faceStatus'],
+  USERS: columns,
   ROOMS: ['roomId', 'roomName', 'securityLevel', 'status'],
   ROOM_ACCESS: ['logId', 'timestamp', 'userId', 'userName', 'department', 'roomId', 'roomName', 'action', 'authMethod', 'status', 'details', 'durationMinutes'],
   NOTIFICATIONS: ['notificationId', 'userId', 'title', 'message', 'type', 'isRead', 'timestamp'],
@@ -94,6 +95,7 @@ async function getSheetId(sheetName) {
 /** Create a spreadsheet tab and its header row on first use. */
 async function ensureSheet(sheetName, headers = SHEET_HEADERS[sheetName.toUpperCase()]) {
   if (!sheets) return { success: false, error: 'Google Sheets not configured' };
+  if (sheetName === 'USERS') { await prepareUsers(); return { success: true }; }
   if (ensuredSheets.has(sheetName)) return { success: true };
   if (!Array.isArray(headers) || headers.length === 0) {
     return { success: false, error: `No column schema configured for ${sheetName}` };
@@ -156,6 +158,32 @@ async function withRetry(operation, maxRetries = 3) {
  * @param {string} sheetName - Name of the sheet tab (USERS, ROOMS, etc.)
  * @returns {Promise<Array>} Array of objects with lowercase headers as keys
  */
+let usersReady;
+async function prepareUsers() {
+  if (usersReady) return usersReady;
+  usersReady = (async () => {
+    const result = await withRetry(() => sheets.spreadsheets.values.get({
+      spreadsheetId, range: 'USERS!A1:Z',
+    }));
+    const { map, changes } = planUsers(result.data.values || []);
+    if (changes.length) {
+      const sheetId = await getSheetId('USERS');
+      // Apply only the targeted cells in one atomic request. Never shift rows.
+      const requests = changes.map(({ row, column, value }) => ({
+        updateCells: {
+          start: { sheetId, rowIndex: row, columnIndex: column },
+          rows: [{ values: [value ? { userEnteredValue: { stringValue: value } } : {}] }],
+          fields: 'userEnteredValue',
+        },
+      }));
+      await withRetry(() => sheets.spreadsheets.batchUpdate({ spreadsheetId, resource: { requests } }));
+      console.log('[USERS] Updated identity columns');
+    }
+    return map;
+  })().catch(error => { usersReady = null; throw error; });
+  return usersReady;
+}
+
 async function getSheetData(sheetName, options = {}) {
   const startTime = Date.now();
   const cacheKey = sheetName.toUpperCase();
@@ -166,6 +194,7 @@ async function getSheetData(sheetName, options = {}) {
     return cached.data;
   }
 
+  if (!sheets && options.required) throw new Error('Sheets unavailable');
   // 2. Google Sheets is the only persistence backend
   if (!sheets) {
     console.error(`❌ [DATABASE-READ] Google Sheets not configured — cannot read "${sheetName}".`);
@@ -173,6 +202,7 @@ async function getSheetData(sheetName, options = {}) {
   }
 
   try {
+    const layout = cacheKey === 'USERS' ? await prepareUsers() : null;
     const response = await withRetry(() => sheets.spreadsheets.values.get({
       spreadsheetId,
       range: `${sheetName}!A1:Z`
@@ -201,6 +231,11 @@ async function getSheetData(sheetName, options = {}) {
         // Also keep original key
         obj[header] = obj[key];
       });
+      if (layout) {
+        columns.forEach((c, j) => {
+          obj[c] = obj[c.toLowerCase()] = String(row[layout[j]] ?? '').trim();
+        });
+      }
       data.push(obj);
     }
 
@@ -209,6 +244,7 @@ async function getSheetData(sheetName, options = {}) {
     return data;
   } catch (sheetErr) {
     console.error(`❌ [DATABASE-READ] Sheets read error for "${sheetName}": ${sheetErr.message}`);
+    if (options.required) throw sheetErr;
     return [];
   }
 }
@@ -235,11 +271,12 @@ async function appendRow(sheetName, rowData) {
   // gaps or a stale table boundary. Invalidate row-number caches both before
   // and after the structural change.
   try {
+    if (cacheKey === 'USERS') rowData = userRow(rowData, await prepareUsers());
     const response = await withRetry(() => sheets.spreadsheets.values.append({
       spreadsheetId,
       range: `${sheetName}!A1`,
       insertDataOption: 'INSERT_ROWS',
-      valueInputOption: 'USER_ENTERED',
+      valueInputOption: cacheKey === 'USERS' ? 'RAW' : 'USER_ENTERED',
       resource: { values: [rowData] }
     }));
     sheetDataCache.delete(cacheKey);
@@ -302,8 +339,8 @@ async function allocateUserId() {
     }
     const userId = `USR-${String(sequence).padStart(3, '0')}`;
     sheetDataCache.delete('USERS');
-    const currentUsers = await getSheetData('USERS');
-    if (!currentUsers.some(user => String(user.userid || user.userId || '').trim().toUpperCase() === userId)) {
+    const currentUsers = await getSheetData('USERS', { required: true });
+    if (!currentUsers.some(user => String(user.userid || user.userId || '').trim().toUpperCase() === userId || user.uin === makeUin(userId))) {
       return userId;
     }
     console.warn(`[USER-ID] ${userId} already exists; reserved sequence row ${sequence} and retrying`);
@@ -345,10 +382,14 @@ async function updateRow(sheetName, rowIndex, rowData) {
   }
 
   try {
+    if (cacheKey === 'USERS') {
+      rowData[3] = null; // Existing UIN is immutable. Sheets skips null values.
+      rowData = userRow(rowData, await prepareUsers());
+    }
     const response = await withRetry(() => sheets.spreadsheets.values.update({
       spreadsheetId,
       range: `${sheetName}!A${rowIndex}`,
-      valueInputOption: 'USER_ENTERED',
+      valueInputOption: cacheKey === 'USERS' ? 'RAW' : 'USER_ENTERED',
       resource: { values: [rowData] }
     }));
     console.log(`✅ [DATABASE-WRITE] (Google Sheets) Row ${rowIndex} updated in "${sheetName}" (${Date.now() - startTime}ms)`);
@@ -433,8 +474,8 @@ async function deleteRow(sheetName, rowIndex) {
 async function updatePartialRow(sheetName, rowIndex, updates) {
   try {
     const data = await getSheetData(sheetName);
-    const arrayIndex = rowIndex - 2;
-    const existing = data[arrayIndex] || {};
+    const existing = data.find(row => row._rowNumber === rowIndex);
+    if (!existing) throw new Error('Missing row');
 
     const cacheKey = sheetName.toUpperCase();
     const headers = SHEET_HEADERS[cacheKey] || Object.keys(existing);

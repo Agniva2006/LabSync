@@ -1,5 +1,6 @@
 class CurrentUser {
   static String userId = '';
+  static String uin = '';
   static String name = '';
   static String email = '';
   static String role = '';
@@ -11,6 +12,7 @@ class CurrentUser {
   static String get id => userId;
 
   static void setUser(Map<String, dynamic> user) {
+    uin = (user['uin'] ?? user['UIN'] ?? '').toString();
     userId     = user['userId'] ?? user['id'] ?? '';
     name       = user['name'] ?? '';
     email      = user['email'] ?? '';
@@ -21,6 +23,7 @@ class CurrentUser {
   }
 
   static void clear() {
+    uin = '';
     userId = '';
     name = '';
     email = '';

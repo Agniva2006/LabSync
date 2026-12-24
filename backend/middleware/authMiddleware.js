@@ -27,7 +27,7 @@ if (JWT_SECRET.length < 32) {
  * Middleware: verify JWT token from Authorization header
  * Attaches decoded payload to req.user = { userId, role, email, name }
  */
-function verifyToken(req, res, next) {
+async function verifyToken(req, res, next) {
   const header = req.headers['authorization'];
 
   if (!header || !header.startsWith('Bearer ')) {
@@ -41,7 +41,12 @@ function verifyToken(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded; // { userId, role, email, name, iat, exp }
+    if (!decoded.googleSub) throw new Error('Google sign-in required');
+    const users = await require('../services/sheetsService').getSheetData('USERS', { required: true });
+    const record = users.find(u => (u.userid || u.userId) === decoded.userId);
+    if (!record || record.email?.toLowerCase() !== decoded.email?.toLowerCase()) throw new Error('Account changed');
+    req.account = record;
+    req.user = { ...decoded, role: record.role || 'user' };
     next();
   } catch (err) {
     if (err.name === 'TokenExpiredError') {

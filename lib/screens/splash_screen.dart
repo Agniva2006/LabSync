@@ -53,43 +53,14 @@ class _SplashScreenState extends State<SplashScreen>
         return;
       }
 
-      // Token exists — restore user data from SharedPreferences first (fast)
-      final savedUserId = prefs.getString(AppConstants.userIdKey) ?? '';
-      final savedName = prefs.getString(AppConstants.userNameKey) ?? '';
-      final savedEmail = prefs.getString(AppConstants.userEmailKey) ?? '';
-      final savedRole = prefs.getString(AppConstants.userRoleKey) ?? 'user';
-
-      if (savedUserId.isNotEmpty) {
-        CurrentUser.setUser({
-          'userId': savedUserId,
-          'name': savedName,
-          'email': savedEmail,
-          'role': savedRole,
-        });
-        print('✅ Restored CurrentUser from SharedPreferences: $savedName ($savedRole)');
-      }
-
-      // Validate token with backend and get fresh data
-      try {
-        final meResult = await _apiService.getMe();
-        if (meResult['success'] == true && meResult['user'] != null) {
-          final user = meResult['user'];
-          CurrentUser.setUser(user);
-
-          // Persist refreshed data
-          await prefs.setString(AppConstants.userIdKey, user['userId'] ?? '');
-          await prefs.setString(AppConstants.userNameKey, user['name'] ?? '');
-          await prefs.setString(AppConstants.userEmailKey, user['email'] ?? '');
-          await prefs.setString(AppConstants.userRoleKey, user['role'] ?? 'user');
-
-          print('✅ CurrentUser refreshed from /api/auth/me: ${user['name']} (${user['role']})');
-        }
-      } catch (e) {
-        print('⚠️ Could not refresh user from API (using cached data): $e');
-        // Continue with cached data — don't block the user
-      }
-
+      final result = await _apiService.getMe();
       if (!mounted) return;
+      if (result['success'] != true || result['user'] == null) {
+        CurrentUser.clear();
+        context.go('/login');
+        return;
+      }
+      CurrentUser.setUser(result['user']);
 
       // Navigate based on role
       if (CurrentUser.role == 'admin') {

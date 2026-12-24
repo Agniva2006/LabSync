@@ -224,7 +224,7 @@ constexpr size_t MAX_STREAM_JPEG_BYTES = 16000;
 // Use the working reference's QVGA RGB888 input and MSR01 parameters.
 // Decode only sampled frames on the dedicated detector task. JPEG stays
 // unchanged for TFT preview and server recognition.
-constexpr uint32_t FACE_REST_MS = 850; // rest AFTER each inference; never run every preview frame
+constexpr uint32_t FACE_REST_MS = 300; // rest AFTER each inference; never run every preview frame
 constexpr uint32_t FACE_RESULT_MAX_AGE_MS = 3000;
 constexpr int DETECT_W = 320, DETECT_H = 240;
 constexpr size_t DETECT_RGB_BYTES = DETECT_W * DETECT_H * 3;
@@ -283,7 +283,7 @@ static void faceDetectorWorker(void *parameter) {
     }
     detectResult = r;
     const uint32_t inferenceMs = millis() - start;
-    detectRestFor.store(max(FACE_REST_MS, min(static_cast<uint32_t>(2500), inferenceMs * 2U)));
+    detectRestFor.store(max(FACE_REST_MS, min(static_cast<uint32_t>(2500), inferenceMs)));
     detectLastDone.store(millis());
     // Generation guards against a late result from an earlier camera session.
     detectState.store(DET_READY);

@@ -17,7 +17,13 @@ flutter pub get
 flutter run
 ~~~
 
-Existing users and admins can continue with Google when their stored email matches the verified Gmail or Workspace address. Password login remains available. New users enter profile details and a password, then select the matching Google account. An administrator must provision admin access. Review stored admin email addresses before enabling sign-in, especially after any Workspace address reassignment.
+Everyone signs in with Google. Registration takes a name and department and uses only the verified Gmail or Google Workspace email. Existing admins can change a registered user's role in User Management. CSV imports accept Name, Email, Department, Role and Authorized Rooms. Imported accounts also require Google sign-in. Old sessions must sign in again.
+
+## USERS migration
+
+On the first USERS read, the backend checks headers and unique IDs before applying one Sheets batch update. It replaces the old password column with UIN and clears legacy phone and mobile headers and values. Other columns keep their physical positions. Existing numeric UINs are preserved. Newly allocated IDs such as USR-001 receive UIN 100000001. Legacy custom IDs use a separate numeric prefix. UINs are stored as text to retain every digit. This does not erase Google Sheets version history.
+
+Check that the service account has editor access and the USERS tab has userId, username, email, role, department, authorized_rooms, fingerprintId, faceDescriptor and faceStatus. Avoid edits or sorting during migration. Confirm the UIN header, absence of password and phone data, and existing roles after deployment. Never roll back to a password-writing backend against the migrated sheet.
 
 See [Google token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token) and the [Flutter Google sign-in plugin](https://pub.dev/packages/google_sign_in).
 

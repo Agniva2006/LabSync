@@ -121,9 +121,9 @@ router.post('/assign-permission', async (req, res) => {
       // Update user row with new authorized_rooms
       await updateRow('USERS', userIndex, [
         user.userId,
-        user.name,
+        user.username || user.name,
         user.email,
-        user.password,
+        user.uin,
         user.role,
         user.department,
         authorizedRooms.join(',')

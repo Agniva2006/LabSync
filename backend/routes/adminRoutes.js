@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const bcrypt = require('bcryptjs');
-const { getSheetData, appendRow, appendRows, findRowIndex, updateRow, deleteRow, allocateUserId } = require('../services/sheetsService');
+const { makeUin } = require('../services/userSchema');
+const { getSheetData, appendRow, appendRows, findRowIndex, updateRow, updatePartialRow, deleteRow, allocateUserId } = require('../services/sheetsService');
 const { createNotification } = require('../services/notificationService');
 const { validateRequest, schemas } = require('../middleware/validationMiddleware');
 const faceService = require('../services/faceService');
@@ -53,9 +53,10 @@ router.get('/equipment', async (req, res) => {
 router.get('/users', async (req, res) => {
   try {
     const users = await getSheetData('USERS');
-    // Strip passwords from response
+
     const safeUsers = users.map(u => ({
       userId: u.userid || u.userId,
+      uin: u.uin,
       name: u.username || u.name,
       email: u.email,
       role: u.role,
@@ -107,7 +108,7 @@ router.put('/users/:userId/authorize-room', validateRequest(schemas.authorizeRoo
         user.userid || user.userId,
         user.username || user.name,
         user.email,
-        user.password,
+        user.uin,
         user.role,
         user.department,
         rooms.join(','),
@@ -136,27 +137,13 @@ router.put('/users/:userId/role', validateRequest(schemas.roleUpdate), async (re
     const { userId } = req.params;
     const { role } = req.body;
 
-    const users = await getSheetData('USERS');
+    if (userId === req.user.userId) return res.status(403).json({ success: false, message: 'Cannot change your own role.' });
+    const users = await getSheetData('USERS', { fresh: true, required: true });
     const user = users.find(u => (u.userid || u.userId) === userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
 
-    let rowIndex = await findRowIndex('USERS', 'userid', userId);
-    if (rowIndex === -1) rowIndex = await findRowIndex('USERS', 'userId', userId);
-
-    if (rowIndex !== -1) {
-      await updateRow('USERS', rowIndex, [
-        user.userid || user.userId,
-        user.username || user.name,
-        user.email,
-        user.password,
-        role,
-        user.department,
-        user.authorized_rooms || '',
-        user.fingerprintid || user.fingerprintId || '',
-        user.facedescriptor || user.faceDescriptor || '',
-        user.facestatus || user.faceStatus || 'NOT_ENROLLED',
-      ]);
-    }
+    const result = await updatePartialRow('USERS', user._rowNumber, { role });
+    if (!result.success) return res.status(503).json({ success: false, message: 'Role update failed' });
 
     res.json({ success: true, message: `User role updated to ${role}` });
   } catch (error) {
@@ -172,20 +159,23 @@ router.post('/users/bulk-import', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid data: users array required' });
     }
 
-    const defaultHash = await bcrypt.hash('LabSync@123', 10);
+    const existing = await getSheetData('USERS', { fresh: true, required: true });
+    const emails = new Set(existing.map(u => u.email?.toLowerCase()));
     const rowsToInsert = [];
     for (const user of users) {
-      if (!user.name || !user.email) continue;
-
-      const userHash = user.password ? await bcrypt.hash(user.password, 10) : defaultHash;
+      const email = String(user.email || '').trim().toLowerCase();
+      if (!user.name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || emails.has(email)) {
+        return res.status(400).json({ success: false, message: 'Missing name, invalid email or duplicate account.' });
+      }
+      emails.add(email);
       const userId = await allocateUserId();
 
       rowsToInsert.push([
         userId,
         user.name,
-        user.email,
-        userHash,
-        user.role || 'user',
+        email,
+        makeUin(userId),
+        user.role === 'admin' ? 'admin' : 'user',
         user.department || '',
         user.authorized_rooms || '',
         '',   // fingerprintId
@@ -219,9 +209,9 @@ router.post('/users/bulk-import', async (req, res) => {
 router.get('/users/export', async (req, res) => {
   try {
     const users = await getSheetData('USERS');
-    let csv = 'userId,name,email,role,department,authorized_rooms,fingerprintId,faceStatus\n';
+    let csv = 'userId,UIN,name,email,role,department,authorized_rooms,fingerprintId,faceStatus\n';
     users.forEach(u => {
-      csv += `${u.userid || u.userId},"${u.username || u.name}",${u.email},${u.role},${u.department},"${u.authorized_rooms || ''}",${u.fingerprintid || u.fingerprintId || ''},${u.facestatus || u.faceStatus || 'NOT_ENROLLED'}\n`;
+      csv += `${u.userid || u.userId},${u.uin},"${u.username || u.name}",${u.email},${u.role},${u.department},"${u.authorized_rooms || ''}",${u.fingerprintid || u.fingerprintId || ''},${u.facestatus || u.faceStatus || 'NOT_ENROLLED'}\n`;
     });
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename=users.csv');

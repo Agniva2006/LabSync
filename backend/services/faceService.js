@@ -52,8 +52,6 @@ const {
 // Import shared state for multi-sample enrollment sessions
 const { faceEnrollmentSessions } = require('./sharedState');
 
-// Import password hashing (single source of truth, no hardcoded literals)
-const passwordService = require('./passwordService');
 
 // ==================== CONSTANTS ====================
 
@@ -110,6 +108,7 @@ class FaceRecognitionService {
       await tf.setBackend('cpu');
     }
     await tf.ready();
+    const templates = this.loadFacesFromSheet();
     const localModelPath = path.resolve(__dirname, '../models');
     console.log(`\n========================================`);
     console.log(`📦 [FACE-INIT-START] Loading face recognition models...`);
@@ -125,7 +124,9 @@ class FaceRecognitionService {
       console.log(`✅ [FACE-INIT-SUCCESS] Neural weights loaded from local disk in ${elapsed}ms!`);
 
       // Load enrolled face descriptors from persistent storage
-      await this.loadFacesFromSheet();
+      // Prime both inference kernels while Sheets loads, without storing a sample.
+      const probe = safeCreateCanvas(150, 150);
+      await Promise.all([templates, faceapi.detectFaceLandmarks(probe), faceapi.computeFaceDescriptor(probe)]);
       console.log(`========================================\n`);
     } catch (error) {
       console.warn(`⚠️ [FACE-INIT-WARN] Local disk model load failed (${error.message}). Attempting CDN fallback...`);
@@ -134,7 +135,7 @@ class FaceRecognitionService {
         await faceapi.nets.faceRecognitionNet.loadFromUri(this.modelUrl);
         this.modelsLoaded = true;
         console.log(`✅ [FACE-INIT-SUCCESS] All face recognition models loaded from CDN (${Date.now() - startTime}ms)`);
-        await this.loadFacesFromSheet();
+        await templates;
         console.log(`========================================\n`);
       } catch (cdnError) {
         console.error('❌ [FACE-INIT-ERROR] Failed to load models from both local disk and CDN:', cdnError.message);
@@ -176,47 +177,7 @@ class FaceRecognitionService {
   async loadFacesFromSheet() {
     try {
       console.log('📊 [DATABASE] Loading enrolled face descriptors from USERS table...');
-      const users = await getSheetData('USERS');
-      let loaded = 0;
-
-      for (const user of users) {
-        const userId = user.userid || user.userId || user.USERID || user.id || '';
-        const descriptorStr = user.facedescriptor || user.faceDescriptor || user.FACEDESCRIPTOR || '';
-        const userName = user.username || user.name || userId;
-
-        if (userId && descriptorStr && descriptorStr.trim() !== '') {
-          try {
-            const parsed = JSON.parse(descriptorStr);
-            if (Array.isArray(parsed) && parsed.length === 128) {
-              const fingerprintId = (user.fingerprintid || user.fingerprintId || '').toString().trim();
-              const faceEntry = {
-                rawUserId: userId,
-                userName: userName,
-                role: user.role || 'user',
-                fingerprintId: fingerprintId,
-                descriptor: parsed,
-                enrolledAt: user.faceenrolledat || user.faceEnrolledAt || new Date().toISOString(),
-                score: parseFloat(user.facescore || user.faceScore || '0.9'),
-                samplesUsed: parseInt(user.facesamplesused || user.faceSamplesUsed || '1', 10),
-              };
-
-              // Store under both exact ID and normalized lowercase ID
-              this.faceDatabase.set(userId, faceEntry);
-              this.faceDatabase.set(this._normalizeKey(userId), faceEntry);
-              loaded++;
-              console.log(`   👤 Loaded enrolled face for ${userName} (${userId}) [fp: ${fingerprintId || 'none'}]`);
-            } else {
-              console.warn(`   ⚠️ Invalid descriptor format for ${userId} (length: ${parsed?.length})`);
-            }
-          } catch (parseErr) {
-            console.warn(`   ⚠️ Could not parse face descriptor for ${userId}: ${parseErr.message}`);
-          }
-        }
-      }
-
-      console.log(`✅ [DATABASE] Successfully loaded ${loaded} enrolled face descriptor(s) into memory!`);
-
-      // Run universal biometric synchronization and healing for ALL users on startup
+      const users = await getSheetData('USERS', { required: true });
       await this.syncAndHealAllBiometrics(users);
     } catch (error) {
       console.error('❌ [DATABASE] Error loading faces from database:', error.message);
@@ -234,17 +195,13 @@ class FaceRecognitionService {
       const users = cachedUsers || await getSheetData('USERS');
 
       // Google Sheets is the single source of truth; no local fallback exists.
-      const allUserIds = new Set();
-      (users || []).forEach(u => {
-        const id = u.userid || u.userId;
-        if (id) allUserIds.add(id);
-      });
-
+      const byId = new Map(users.map(user => [this._normalizeKey(user.userid || user.userId), user]));
+      const allUserIds = users.map(user => user.userid || user.userId).filter(Boolean);
       let healedCount = 0;
 
       for (const userId of allUserIds) {
         const normKey = this._normalizeKey(userId);
-        const sheetUser = (users || []).find(u => this._normalizeKey(u.userid || u.userId) === normKey);
+        const sheetUser = byId.get(normKey);
 
         // Best available biometrics come from the sheet only
         const faceDescStr = (sheetUser?.facedescriptor || sheetUser?.faceDescriptor || '').trim();
@@ -253,7 +210,7 @@ class FaceRecognitionService {
         const role = sheetUser?.role || 'user';
 
         // Load into in-memory faceDatabase if valid 128-d descriptor exists
-        if (faceDescStr && faceDescStr.length >= 50) {
+        if ((sheetUser.facestatus || sheetUser.faceStatus) === 'ENROLLED' && this._isValidDescriptor(faceDescStr)) {
           try {
             const parsed = JSON.parse(faceDescStr);
             if (Array.isArray(parsed) && parsed.length === 128) {
@@ -271,6 +228,9 @@ class FaceRecognitionService {
               this.faceDatabase.set(normKey, faceEntry);
             }
           } catch (e) {}
+        } else {
+          this.faceDatabase.delete(userId);
+          this.faceDatabase.delete(normKey);
         }
 
         // Quarantine broken rows: a malformed / shared descriptor is never healed
@@ -296,7 +256,7 @@ class FaceRecognitionService {
               sheetUser.userid || sheetUser.userId || userId,
               userName,
               sheetUser.email || '',
-              sheetUser.password || passwordService.getFallbackHash(),
+              sheetUser.uin,
               role,
               sheetUser.department || 'Laboratory',
               sheetUser.authorized_rooms || 'ROOM-001',
@@ -316,7 +276,7 @@ class FaceRecognitionService {
       for (const [key, entry] of Array.from(this.faceDatabase.entries())) {
         const memId = entry?.rawUserId || key;
         const normMemId = this._normalizeKey(memId);
-        const stillExists = normMemId && (users || []).some(u => this._normalizeKey(u.userid || u.userId) === normMemId);
+        const stillExists = normMemId && byId.has(normMemId);
         if (!stillExists) {
           this.faceDatabase.delete(key);
           if (this._negativeFaceCache) this._negativeFaceCache.add(normMemId);
@@ -403,7 +363,7 @@ class FaceRecognitionService {
         user?.userid || user?.userId || userId,
         user?.username || user?.name || 'User',
         user?.email || '',
-        user?.password || require('./passwordService').getFallbackHash(),
+        user.uin,
         user?.role || 'user',
         user?.department || 'Laboratory',
         user?.authorized_rooms || 'ROOM-001',
@@ -452,7 +412,7 @@ class FaceRecognitionService {
         user.userid || user.userId || userId,
         user.username || user.name || '',
         user.email || '',
-        user.password || '',
+        user.uin,
         user.role || 'user',
         user.department || '',
         user.authorized_rooms || '',
@@ -496,6 +456,9 @@ class FaceRecognitionService {
       }
       const points = await faceapi.detectFaceLandmarks(crop);
       const landmarks = points.shiftBy(x, y);
+      if (!this.evaluateLiveness(landmarks, { width, height }).isLive) {
+        return { success: false, message: 'Unreliable face geometry. Look at the camera.' };
+      }
       const aligned = landmarks.align(null, { useDlibAlignment: true });
       const [input] = await faceapi.extractFaces(frame, [aligned]);
       const descriptor = await faceapi.computeFaceDescriptor(input);

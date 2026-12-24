@@ -9,12 +9,12 @@
 
 | # | Bug | Root Cause | Fixed In |
 |---|-----|-----------|----------|
-| 1 | Deleted user's finger STILL unlocked door | `finger.deleteModel(slot)` was never called — slot lived in sensor flash forever | `Esp32.ino` — new `DELETE_FP:<slot>` command handler |
+| 1 | Deleted user's finger STILL unlocked door | `finger.deleteModel(slot)` was never called — slot lived in sensor flash forever | `Esp32_Updated_Enrollment_Restored.ino` — new `DELETE_FP:<slot>` command handler |
 | 2 | Deleted user STILL resolved by fingerprint lookup | Slots matched in Sheets via `fingerprintSlotsMatch` on a row that no longer existed → fell through to stale in-memory entry | `adminRoutes.js /users/delete` — purge `faceDatabase` + `enrollmentStatus` + sessions |
 | 3 | Deleted users resurrected on server restart | `syncAndHealAllBiometrics()` only ADDED entries, never pruned | `faceService.js` — prune step drops any memory entry not in Sheets |
 | 4 | "Welcome WRONG NAME" + same finger fails verify | `authRoutes /register` auto-assigned `maxFpId + 1` to accounts that never enrolled — sensor slot N matched a totally unrelated person | `authRoutes.js` — slot only assigned by real hardware enrollment |
 | 5 | Stale cached row number wrote face descriptor onto wrong user's row | `findRowIndex` without `{fresh:true}` in biometric writes | `esp32Routes.js enrollment-complete` & `bind-fingerprint` |
-| 6 | Backend `ENFORCE_DEVICE_AUTH=true` blocked ALL ESP32 traffic silently | Firmware never sent `X-Device-Id`/`X-Device-Ts`/`X-Device-Sig` headers | `Esp32.ino` — mbedtls HMAC signing added to `httpGet`, `httpPostJson`, `postMultipartStreaming` |
+| 6 | Backend `ENFORCE_DEVICE_AUTH=true` blocked ALL ESP32 traffic silently | Firmware never sent `X-Device-Id`/`X-Device-Ts`/`X-Device-Sig` headers | `Esp32_Updated_Enrollment_Restored.ino` — mbedtls HMAC signing added to `httpGet`, `httpPostJson`, `postMultipartStreaming` |
 
 ---
 
@@ -23,7 +23,7 @@
 ### Phase A — Server Boot
 ```
 A1. node server.js                          → loads .env, Sheets creds
-A2. Load face-api models from ./models      → TinyFaceDetector + Landmark68 + FaceRecognition (+SSD fallback)
+A2. Load face-api models from ./models      → Landmark68 + FaceRecognition (hardware face boxes)
 A3. loadFacesFromSheet()                    → reads USERS tab, parses 128-d descriptors into faceDatabase Map
 A4. syncAndHealAllBiometrics()              → heals ENROLLED-but-malformed rows, PRUNES deleted users ← NEW
 A5. Server listening on :5000               → ESP32 + Flutter + Camera can now reach /api/*
@@ -31,8 +31,8 @@ A5. Server listening on :5000               → ESP32 + Flutter + Camera can now
 
 ### Phase B — User Registration (Flutter app → /api/auth/register)
 ```
-B1. POST /register {name, email, password, department}
-B2. bcrypt(password, 10) + generate userId (USR-XXXXXXXXXXXX)
+B1. POST /api/auth/register {name, idToken, department}
+B2. Verify Google account and allocate user ID and UIN
 B3. AppendRow USERS [userId, name, email, hash, role, dept, 'ROOM-001', '', '', 'NOT_ENROLLED']
     ← fingerprintId is EMPTY now (was maxFpId+1, the wrong-name bug)
 B4. JWT issued; welcome notification created
@@ -124,7 +124,7 @@ backend/routes/adminRoutes.js        → /users/delete full purge + DELETE_FP qu
 backend/routes/esp32Routes.js        → fresh row reads on enrollment-complete/bind-fingerprint
 backend/routes/authRoutes.js         → no fingerprint slot pre-reservation on register
 backend/services/faceService.js      → syncAndHealAllBiometrics() prune step
-hardware/.../Esp32.ino               → DELETE_FP handler, mbedtls HMAC signing on all HTTP
+hardware/.../Esp32_Updated_Enrollment_Restored.ino               → DELETE_FP handler, mbedtls HMAC signing on all HTTP
 docs/ROADMAP_CURRENT.md              → this file
 ```
 
@@ -138,7 +138,7 @@ docs/ROADMAP_CURRENT.md              → this file
 | 🟠 P1 | Replace bootEpochOffset with real NTP-synced epoch on WiFi connect | Backend replay window accepts millis-since-boot today, but proper timestamps are safer long-term |
 | 🟡 P2 | Move backend from Google Sheets to SQLite/Postgres for >100 users | Sheets is fine <100 rows; API latency 1.5–2s per read |
 | 🟡 P2 | Rate-limit `/admin/users/delete` and require confirm token | Currently single call wipes instantly |
-| 🟢 P3 | Camera.ino HMAC signing too (same pattern as Esp32.ino) | Currently only Master ESP32 is signed |
+| 🟢 P3 | Camera.ino HMAC signing too (same pattern as Esp32_Updated_Enrollment_Restored.ino) | Currently only Master ESP32 is signed |
 | 🟢 P3 | Auto-prune `ROOM_ACCESS` rows older than 90 days | Sheet grows forever otherwise |
 
 ---
@@ -167,7 +167,7 @@ backend/.env:
   DEVICE_SECRET=YOUR_PRIVATE_DEVICE_SECRET
   ENFORCE_DEVICE_AUTH=true
 
-Esp32.ino constants (must match):
+Esp32_Updated_Enrollment_Restored.ino constants (must match):
   DEVICE_ID       = "test-esp32-01"
   DEVICE_SECRET   = "YOUR_PRIVATE_DEVICE_SECRET"
 

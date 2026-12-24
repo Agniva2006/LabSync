@@ -123,15 +123,6 @@ app.use((req, res, next) => {
   
   console.log(`\n[${timestamp}] ${method} ${path} - IP: ${ip}`);
   
-  if ((method === 'POST' || method === 'PUT') && req.body && Object.keys(req.body).length > 0) {
-    const sanitizedBody = { ...req.body };
-    delete sanitizedBody.password;
-    delete sanitizedBody.token;
-    if (sanitizedBody.faceImage) {
-      sanitizedBody.faceImage = '[IMAGE DATA]';
-    }
-    console.log(`  📦 Body:`, JSON.stringify(sanitizedBody, null, 2));
-  }
   
   next();
 });

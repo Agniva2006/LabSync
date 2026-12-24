@@ -341,21 +341,12 @@ class AppTheme {
 }
 
 // ==================== VALIDATION ====================
-bool isValidPassword(String password) {
-  final regex =
-      RegExp(r'^(?=.*[A-Za-z])(?=.*\d)(?=.*[@$!%*#?&])[A-Za-z\d@$!%*#?&]{8,}$');
-  return regex.hasMatch(password);
-}
 
 bool isValidEmail(String email) {
   final regex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
   return regex.hasMatch(email);
 }
 
-bool isValidPhone(String phone) {
-  final regex = RegExp(r'^\+?[\d\s-]{10,}$');
-  return regex.hasMatch(phone);
-}
 
 // ==================== APP CONSTANTS ====================
 class AppConstants {
@@ -381,7 +372,6 @@ class AppConstants {
   // Limits
   static const int maxBorrowItems = 3;
   static const int maxFingerprints = 127;
-  static const int passwordMinLength = 8;
 
   // Timeouts
   static const Duration apiTimeout = Duration(seconds: 10);

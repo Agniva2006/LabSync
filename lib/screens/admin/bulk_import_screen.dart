@@ -1,3 +1,4 @@
+import '../../utils/account_csv.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -86,26 +87,7 @@ class _BulkImportScreenState extends State<BulkImportScreen> {
 
     try {
       // Parse CSV data to list of user maps
-      List<Map<String, dynamic>> usersToImport = [];
-
-      // Skip header row (index 0)
-      for (int i = 1; i < _previewData.length; i++) {
-        final row = _previewData[i];
-
-        if (row.length >= 2) {
-          // At least name and email
-          usersToImport.add({
-            'name': row.length > 0 ? row[0].toString().trim() : '',
-            'email': row.length > 1 ? row[1].toString().trim() : '',
-            'password':
-                row.length > 2 ? row[2].toString().trim() : 'default123',
-            'department': row.length > 3 ? row[3].toString().trim() : '',
-            'role': row.length > 4 ? row[4].toString().trim() : 'user',
-            'authorized_rooms': row.length > 5 ? row[5].toString().trim() : '',
-            'fingerprint_id': row.length > 6 ? row[6].toString().trim() : '',
-          });
-        }
-      }
+      final usersToImport = parseAccountCsv(_previewData);
 
       // Call backend API
       final result = await _apiService.bulkImportUsers(usersToImport);
@@ -224,13 +206,9 @@ class _BulkImportScreenState extends State<BulkImportScreen> {
                   const SizedBox(height: 8),
                   _buildInstructionRow('1', 'Name', 'John Doe'),
                   _buildInstructionRow('2', 'Email', 'john@iit.edu'),
-                  _buildInstructionRow('3', 'Password', 'pass123 (optional)'),
-                  _buildInstructionRow('4', 'Department', 'Computer Science'),
-                  _buildInstructionRow('5', 'Role', 'user or admin'),
-                  _buildInstructionRow(
-                      '6', 'Authorized Rooms', 'ROOM-001,ROOM-002'),
-                  _buildInstructionRow(
-                      '7', 'Fingerprint ID', '1 (from sensor)'),
+                  _buildInstructionRow('3', 'Department', 'Computer Science'),
+                  _buildInstructionRow('4', 'Role', 'user or admin'),
+                  _buildInstructionRow('5', 'Authorized Rooms', 'ROOM-001,ROOM-002'),
                   const SizedBox(height: 16),
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -384,7 +362,7 @@ class _BulkImportScreenState extends State<BulkImportScreen> {
                               ),
                               Expanded(
                                 child: Text(
-                                  row.length > 4 ? row[4].toString() : 'user',
+                                  row.length > 3 ? row[3].toString() : 'user',
                                   style: const TextStyle(
                                     color: AppColors.textSecondary,
                                     fontSize: 12,

@@ -18,17 +18,10 @@ class RegisterScreen extends StatefulWidget {
 class _RegisterScreenState extends State<RegisterScreen> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
-  final _emailController = TextEditingController();
-  final _passwordController = TextEditingController();
-  final _confirmPasswordController = TextEditingController();
   final _departmentController = TextEditingController();
   final ApiService _apiService = ApiService();
 
   bool _isLoading = false;
-  bool _isObscure = true;
-  bool _isConfirmObscure = true;
-  // Self-registration always creates a USER. Admins are created by an admin.
-  static const String _selectedRole = 'user';
 
   void _handleRegister(String idToken) async {
     if (_isLoading) return;
@@ -41,11 +34,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     try {
       final result = await _apiService.register(
         _nameController.text.trim(),
-        _emailController.text.trim(),
-        _passwordController.text, // Don't trim password
         _departmentController.text.trim(),
         idToken: idToken,
-        role: _selectedRole,
       );
 
       if (!mounted) return;
@@ -128,9 +118,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   void dispose() {
     _nameController.dispose();
-    _emailController.dispose();
-    _passwordController.dispose();
-    _confirmPasswordController.dispose();
     _departmentController.dispose();
     super.dispose();
   }
@@ -221,30 +208,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ),
                           const SizedBox(height: 16),
 
-                          // Email Field
-                          TextFormField(
-                            controller: _emailController,
-                            style:
-                                const TextStyle(color: AppColors.textPrimary),
-                            keyboardType: TextInputType.emailAddress,
-                            decoration: const InputDecoration(
-                              labelText: 'GOOGLE EMAIL',
-                              helperText: 'Choose this same account when signing in.',
-                              prefixIcon: Icon(Icons.email_outlined,
-                                  color: AppColors.neonCyan),
-                            ),
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Email is required';
-                              }
-                              if (!isValidEmail(value)) {
-                                return 'Enter a valid email address';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 16),
-
                           // Department Field
                           TextFormField(
                             controller: _departmentController,
@@ -297,81 +260,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ),
                           const SizedBox(height: 16),
 
-                          // Password Field
-                          TextFormField(
-                            controller: _passwordController,
-                            style:
-                                const TextStyle(color: AppColors.textPrimary),
-                            obscureText: _isObscure,
-                            decoration: InputDecoration(
-                              labelText: 'PASSWORD',
-                              prefixIcon: const Icon(Icons.lock_outline,
-                                  color: AppColors.neonCyan),
-                              suffixIcon: IconButton(
-                                icon: Icon(
-                                  _isObscure
-                                      ? Icons.visibility_off
-                                      : Icons.visibility,
-                                  color: AppColors.textMuted,
-                                ),
-                                onPressed: () =>
-                                    setState(() => _isObscure = !_isObscure),
-                              ),
-                              helperText:
-                                  'Min 8 chars, 1 letter, 1 number, 1 special char',
-                              helperStyle: const TextStyle(
-                                color: AppColors.textMuted,
-                                fontSize: 11,
-                              ),
-                            ),
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Password is required';
-                              }
-                              if (value.length < 8) {
-                                return 'Password must be at least 8 characters';
-                              }
-                              if (!isValidPassword(value)) {
-                                return 'Password must contain letters, numbers, and special characters';
-                              }
-                              return null;
-                            },
-                          ),
+                          const Text('Google verifies your email. Your UIN is assigned automatically.', style: TextStyle(color: AppColors.textSecondary)),
                           const SizedBox(height: 16),
-
-                          // Confirm Password Field
-                          TextFormField(
-                            controller: _confirmPasswordController,
-                            style:
-                                const TextStyle(color: AppColors.textPrimary),
-                            obscureText: _isConfirmObscure,
-                            decoration: InputDecoration(
-                              labelText: 'CONFIRM PASSWORD',
-                              prefixIcon: const Icon(Icons.lock_outline,
-                                  color: AppColors.neonCyan),
-                              suffixIcon: IconButton(
-                                icon: Icon(
-                                  _isConfirmObscure
-                                      ? Icons.visibility_off
-                                      : Icons.visibility,
-                                  color: AppColors.textMuted,
-                                ),
-                                onPressed: () => setState(() =>
-                                    _isConfirmObscure = !_isConfirmObscure),
-                              ),
-                            ),
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Please confirm your password';
-                              }
-                              if (value != _passwordController.text) {
-                                return 'Passwords do not match';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 32),
-
                           // Register Button
                           GoogleButton(busy: _isLoading, onToken: _handleRegister),
                           const SizedBox(height: 24),

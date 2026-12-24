@@ -87,11 +87,9 @@ class _AdminDoorControlScreenState extends State<AdminDoorControlScreen> {
     }
     setState(() => _isLoading = false);
 
-    bool isNewUserMode = false;
     Map<String, dynamic>? selectedUser;
 
-    final TextEditingController userIdController = TextEditingController(
-        text: 'USR-${DateTime.now().millisecondsSinceEpoch}');
+    final userIdController = TextEditingController();
     final TextEditingController nameController = TextEditingController();
     final TextEditingController emailController = TextEditingController();
     final TextEditingController departmentController =
@@ -121,53 +119,6 @@ class _AdminDoorControlScreenState extends State<AdminDoorControlScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Mode Toggle
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ChoiceChip(
-                          label: const Text('Existing User'),
-                          selected: !isNewUserMode,
-                          selectedColor: AppColors.neonCyan.withOpacity(0.2),
-                          labelStyle: TextStyle(
-                            color: !isNewUserMode
-                                ? AppColors.neonCyan
-                                : AppColors.textSecondary,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 11,
-                          ),
-                          onSelected: (val) {
-                            setModalState(() {
-                              isNewUserMode = !val;
-                            });
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ChoiceChip(
-                          label: const Text('+ New User'),
-                          selected: isNewUserMode,
-                          selectedColor: AppColors.neonPurple.withOpacity(0.2),
-                          labelStyle: TextStyle(
-                            color: isNewUserMode
-                                ? AppColors.neonPurple
-                                : AppColors.textSecondary,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 11,
-                          ),
-                          onSelected: (val) {
-                            setModalState(() {
-                              isNewUserMode = val;
-                            });
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  if (!isNewUserMode) ...[
                     const Text(
                       'SELECT USER FROM DATABASE',
                       style: TextStyle(
@@ -211,12 +162,11 @@ class _AdminDoorControlScreenState extends State<AdminDoorControlScreen> {
                       },
                     ),
                     const SizedBox(height: 12),
-                  ],
 
                   // Common Fields: User ID, Name, Email, Role, Department, Authorized Rooms
                   TextField(
                     controller: userIdController,
-                    readOnly: !isNewUserMode && selectedUser != null,
+                    readOnly: true,
                     decoration: const InputDecoration(
                       labelText: 'USER ID',
                       prefixIcon: Icon(Icons.fingerprint, color: AppColors.neonCyan),
@@ -235,6 +185,7 @@ class _AdminDoorControlScreenState extends State<AdminDoorControlScreen> {
                   const SizedBox(height: 12),
                   TextField(
                     controller: emailController,
+                    readOnly: true,
                     decoration: const InputDecoration(
                       labelText: 'EMAIL ADDRESS',
                       prefixIcon: Icon(Icons.email, color: AppColors.neonCyan),
@@ -244,54 +195,7 @@ class _AdminDoorControlScreenState extends State<AdminDoorControlScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Role Selection (USER vs ADMIN)
-                  const Text(
-                    'ACCESS ROLE',
-                    style: TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 10,
-                      letterSpacing: 1.5,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ChoiceChip(
-                          label: const Text('USER'),
-                          selected: selectedRole == 'user',
-                          selectedColor: AppColors.neonCyan.withOpacity(0.2),
-                          labelStyle: TextStyle(
-                            color: selectedRole == 'user'
-                                ? AppColors.neonCyan
-                                : AppColors.textSecondary,
-                            fontWeight: FontWeight.bold,
-                          ),
-                          onSelected: (val) {
-                            if (val) setModalState(() => selectedRole = 'user');
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ChoiceChip(
-                          label: const Text('ADMIN'),
-                          selected: selectedRole == 'admin',
-                          selectedColor: AppColors.neonPurple.withOpacity(0.2),
-                          labelStyle: TextStyle(
-                            color: selectedRole == 'admin'
-                                ? AppColors.neonPurple
-                                : AppColors.textSecondary,
-                            fontWeight: FontWeight.bold,
-                          ),
-                          onSelected: (val) {
-                            if (val) setModalState(() => selectedRole = 'admin');
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
+                  Text('Role: $selectedRole', style: const TextStyle(color: AppColors.neonCyan)),
                   const SizedBox(height: 12),
 
                   TextField(

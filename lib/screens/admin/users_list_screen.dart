@@ -1,3 +1,5 @@
+import '../../core/current_user.dart';
+import '../../utils/account_csv.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -19,6 +21,32 @@ class _UsersListScreenState extends State<UsersListScreen> {
   Set<String> _selectedUsers = {};
   bool _isLoading = false;
 
+  Future<void> _changeRole(Map<String, dynamic> user) async {
+    final role = user['role'] == 'admin' ? 'user' : 'admin';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Change role to $role?'),
+        content: Text("Google account: ${user['email']}"),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Confirm')),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    setState(() => _isLoading = true);
+    final saved = await _apiService.setAccountRole(user['userId'], role);
+    if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      if (saved) user['role'] = role;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(saved ? 'Role updated. Sign in again to switch dashboards.' : 'Could not update role.'),
+    ));
+  }
+
   Future<void> _importCSV() async {
     FilePickerResult? pickedFile = await FilePicker.platform.pickFiles(
       type: FileType.custom,
@@ -30,19 +58,7 @@ class _UsersListScreenState extends State<UsersListScreen> {
       String csvString = await file.readAsString();
       List<List<dynamic>> rows = const CsvToListConverter().convert(csvString);
 
-      List<Map<String, dynamic>> usersToImport = [];
-      // Skip header row (index 0)
-      for (int i = 1; i < rows.length; i++) {
-        if (rows[i].length >= 5) {
-          usersToImport.add({
-            'name': rows[i][1],
-            'email': rows[i][2],
-            'password': rows[i][3] ?? 'default123',
-            'department': rows[i][4],
-            'role': rows[i].length > 5 ? rows[i][5] : 'user',
-          });
-        }
-      }
+      final usersToImport = parseAccountCsv(rows);
 
       setState(() => _isLoading = true);
       final importResult = await _apiService.bulkImportUsers(usersToImport);
@@ -136,6 +152,11 @@ class _UsersListScreenState extends State<UsersListScreen> {
                 final user = widget.users[index];
                 final isSelected = _selectedUsers.contains(user['userId']);
                 return CheckboxListTile(
+                  secondary: user['userId'] == CurrentUser.userId ? null : IconButton(
+                    icon: const Icon(Icons.manage_accounts_outlined),
+                    tooltip: 'Change role',
+                    onPressed: () => _changeRole(user),
+                  ),
                   value: isSelected,
                   onChanged: (val) {
                     setState(() {
@@ -150,7 +171,7 @@ class _UsersListScreenState extends State<UsersListScreen> {
                     style: const TextStyle(color: AppColors.textPrimary),
                   ),
                   subtitle: Text(
-                    user['email'] ?? '',
+                    "${user['email']} ? UIN: ${user['uin'] ?? ''} ? ${user['role']}",
                     style: TextStyle(color: AppColors.textSecondary),
                   ),
                   activeColor: AppColors.danger,

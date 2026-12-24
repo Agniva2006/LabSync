@@ -5,7 +5,6 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants.dart';
 import '../../widgets/glass_card.dart';
-import '../../widgets/neon_button.dart';
 import '../../services/api_service.dart';
 import '../../core/current_user.dart';
 
@@ -17,31 +16,15 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _emailController = TextEditingController();
-  final _passwordController = TextEditingController();
   final ApiService _apiService = ApiService();
 
   bool _isLoading = false;
-  bool _isObscure = true;
-  bool _rememberMe = false;
-
-  void _handleLogin([String? idToken]) async {
+  void _handleLogin(String idToken) async {
     if (_isLoading) return;
-    if (idToken == null && !_formKey.currentState!.validate()) {
-      return;
-    }
-
     setState(() => _isLoading = true);
 
     try {
-      print('🔐 Attempting login for: ${_emailController.text}');
-
-      final result = await _apiService.login(
-        _emailController.text.trim(),
-        _passwordController.text,
-        idToken: idToken,
-      );
+      final result = await _apiService.login(idToken);
 
       if (mounted) setState(() => _isLoading = false);
 
@@ -126,13 +109,6 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   @override
-  void dispose() {
-    _emailController.dispose();
-    _passwordController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: Container(
@@ -198,8 +174,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   // Login Form
                   GlassCard(
                     padding: const EdgeInsets.all(32),
-                    child: Form(
-                      key: _formKey,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -213,99 +187,6 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ),
                           const SizedBox(height: 24),
-
-
-                          // Email Field
-                          TextFormField(
-                            controller: _emailController,
-                            style:
-                                const TextStyle(color: AppColors.textPrimary),
-                            keyboardType: TextInputType.emailAddress,
-                            decoration: const InputDecoration(
-                              labelText: 'EMAIL',
-                              prefixIcon: Icon(Icons.email_outlined,
-                                  color: AppColors.neonCyan),
-                            ),
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Email is required';
-                              }
-                              if (!value.contains('@')) {
-                                return 'Enter a valid email';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 16),
-
-                          // Password Mode Field
-                            TextFormField(
-                              controller: _passwordController,
-                              style:
-                                  const TextStyle(color: AppColors.textPrimary),
-                              obscureText: _isObscure,
-                              decoration: InputDecoration(
-                                labelText: 'PASSWORD',
-                                prefixIcon: const Icon(Icons.lock_outline,
-                                    color: AppColors.neonCyan),
-                                suffixIcon: IconButton(
-                                  icon: Icon(
-                                    _isObscure
-                                        ? Icons.visibility_off
-                                        : Icons.visibility,
-                                    color: AppColors.textMuted,
-                                  ),
-                                  onPressed: () =>
-                                      setState(() => _isObscure = !_isObscure),
-                                ),
-                              ),
-                              validator: (value) {
-                                if (value == null || value.isEmpty) {
-                                  return 'Password is required';
-                                }
-                                if (value.length < 6) {
-                                  return 'Password must be at least 6 characters';
-                                }
-                                return null;
-                              },
-                            ),
-                            const SizedBox(height: 16),
-
-                          // Remember Me Checkbox
-                          Row(
-                            children: [
-                              SizedBox(
-                                height: 24,
-                                width: 24,
-                                child: Checkbox(
-                                  value: _rememberMe,
-                                  onChanged: (value) {
-                                    setState(() => _rememberMe = value!);
-                                  },
-                                  activeColor: AppColors.neonCyan,
-                                  side: BorderSide(
-                                      color:
-                                          AppColors.neonCyan.withOpacity(0.5)),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Remember me',
-                                style: TextStyle(
-                                    color: AppColors.textSecondary,
-                                    fontSize: 12),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 24),
-
-                          // Login Button
-                            NeonButton(
-                              text: 'LOGIN',
-                              onPressed: _handleLogin,
-                              isLoading: _isLoading,
-                            ),
-                          const SizedBox(height: 16),
                           GoogleButton(busy: _isLoading, onToken: _handleLogin),
                           const SizedBox(height: 24),
 
@@ -334,7 +215,6 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ],
                       ),
-                    ),
                   )
                       .animate()
                       .fade(duration: 1000.ms, delay: 200.ms)

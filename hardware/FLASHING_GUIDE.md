@@ -38,7 +38,7 @@ const char *WIFI_SSID = "YOUR_WIFI_NAME";      // ← Change this
 const char *WIFI_PASSWORD = "YOUR_WIFI_PASS";   // ← Change this
 ```
 
-### In `Esp32.ino` (lines ~41-42):
+### In `Esp32_Updated_Enrollment_Restored.ino` (lines ~41-42):
 ```cpp
 const char *WIFI_SSID = "YOUR_WIFI_NAME";      // ← Change this
 const char *WIFI_PASSWORD = "YOUR_WIFI_PASS";   // ← Change this
@@ -61,7 +61,7 @@ const char *WIFI_PASSWORD = "YOUR_WIFI_PASS";   // ← Change this
 
 ## Step 3: Flash ESP32 DevKit
 
-1. Open `hardware/ESP32_TFT_Fingerprint_Client/Esp32.ino` in Arduino IDE
+1. Open `hardware/ESP32_TFT_Fingerprint_Client/Esp32_Updated_Enrollment_Restored.ino` in Arduino IDE
 2. Connect ESP32 DevKit via USB
 3. Select board: **Tools → Board → ESP32 Dev Module**
 4. Select correct COM port
@@ -82,7 +82,7 @@ const char *WIFI_PASSWORD = "YOUR_WIFI_PASS";   // ← Change this
 If your WiFi router doesn't support mDNS (common with mobile hotspots):
 
 1. Check the **ESP32-CAM Serial Monitor** for its IP address (e.g., `192.168.1.100`)
-2. In `Esp32.ino`, set the fallback IP:
+2. In `Esp32_Updated_Enrollment_Restored.ino`, set the fallback IP:
 ```cpp
 const char *CAMERA_IP_FALLBACK = "192.168.1.100"; // ← Set to CAM IP
 ```

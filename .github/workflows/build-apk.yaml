@@ -8,6 +8,8 @@ on:
       - '.github/workflows/build-apk.yaml'
       - 'android/gradle/wrapper/gradle-wrapper.properties'
       - 'android/settings.gradle'
+      - 'lib/**'
+      - 'pubspec.yaml'
 
 jobs:
   build-apk:
@@ -32,6 +34,12 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
         
+      - name: Test Google-only accounts and hardware recognition
+        working-directory: backend
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/check_auth_face.js
+
       - name: Build APK
         env:
           GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}

@@ -131,7 +131,7 @@ All modules operate seamlessly within a **Single Local Subnet** (e.g. `192.168.1
     │  IP: 192.168.137.1:5000  │    │     IP: 192.168.137.106  │    │     IP: 192.168.137.105  │
     │                          │    │                          │    │                          │
     │  - Node.js Express API   │    │  - Connects to Wi-Fi     │    │  - Connects to Wi-Fi     │
-    │  - SSD MobileNet v1      │ ◄──┤  - Polls commands every 3s│ ◄──┤  - Serves /capture       │
+    │  - hardware face boxes      │ ◄──┤  - Polls commands every 3s│ ◄──┤  - Serves /capture       │
     │  - Google Sheets Client  │    │  - Drives TFT & Relay    │    │  - Low-power idle sleep  │
     └──────────────────────────┘    └──────────────────────────┘    └──────────────────────────┘
 ```
@@ -325,7 +325,7 @@ To maintain zero server database hosting costs while maintaining enterprise pers
 | **A** | `userId` | String | `USR-101` / `ADM-101` | Unique primary key identifier |
 | **B** | `userName` | String | `Milan Samanta` | Human-readable full name |
 | **C** | `email` | String | `milan@iitkgp.ac.in` | User login email |
-| **D** | `password` | String | `$2a$10$e7...` | Bcrypt password hash (10 salt rounds) |
+| **D** | `UIN` | Unique numeric account identifier |
 | **E** | `role` | String | `user` / `admin` | Authorization role |
 | **F** | `department` | String | `Computer Science` | Institutional department |
 | **G** | `authorized_rooms` | String | `ROOM-001,ROOM-002` | Comma-separated authorized room access list |
@@ -443,7 +443,7 @@ Be prepared to answer these key technical questions from professors during your 
 
 ### Key Principles of Dynamic Shaping:
 1. **Never Hardcode Static IPs**:
-   - Both `Camera.ino` and `Esp32.ino` treat network addresses as fluid, dynamic entities.
+   - Both `Camera.ino` and `Esp32_Updated_Enrollment_Restored.ino` treat network addresses as fluid, dynamic entities.
    - When moving between home Wi-Fi, lab routers, or Android/iPhone mobile hotspots, the hardware adapts without requiring any code changes or reflashing.
 2. **Flutter In-App Server Switching**:
    - Developers and evaluators can switch between **Google Cloud Run** (`https://labsync-460952407297.asia-south1.run.app/api`) and **Local Laptop IP** (`http://192.168.X.Y:5000/api`) directly inside the mobile app (**Settings > Dynamic Server & Network Config**).

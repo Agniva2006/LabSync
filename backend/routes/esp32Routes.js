@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { getSheetData, appendRow, findRowIndex, updateRow, logAccessEvent, allocateUserId } = require('../services/sheetsService');
+const { getSheetData, appendRow, findRowIndex, updateRow, logAccessEvent } = require('../services/sheetsService');
 const { createNotification } = require('../services/notificationService');
 const { trackFailedAttempt, clearFailedAttempts } = require('../services/securityService');
 const faceService = require('../services/faceService');
@@ -125,7 +125,7 @@ router.post('/send-command', async (req, res) => {
           return res.status(404).json({ success: false, message: 'Register the user in the app before starting hardware enrollment.' });
         } else {
           targetUserId = users[userIndex].userid || users[userIndex].userId;
-          command = `ENROLL:${targetUserId}:${targetUserName}:${targetRole}`;
+          command = `ENROLL:${targetUserId}:${targetUserName}:${users[userIndex].role || 'user'}`;
           // Update existing user details if role/email/department/authorizedRooms changed
           // getSheetData omits blank rows, so its array index is not the row
           // number in Google Sheets. Resolve the physical row from a fresh
@@ -149,9 +149,9 @@ router.post('/send-command', async (req, res) => {
           const updateResult = await updateRow('USERS', rowIndex, [
             existingUser.userid || existingUser.userId || targetUserId,
             targetUserName,
-            email || existingUser.email || '',
-            existingUser.password,
-            targetRole || existingUser.role || 'user',
+            existingUser.email || '',
+            existingUser.uin,
+            existingUser.role || 'user',
             department || existingUser.department || '',
             authorizedRooms || existingUser.authorized_rooms || roomId,
             existingUser.fingerprintid || existingUser.fingerprintId || '',
@@ -294,7 +294,6 @@ router.post('/command-ack', (req, res) => {
 // ESP32 calls this when an admin initiates enrollment on the hardware terminal
 router.get('/next-available-user', async (req, res) => {
   try {
-    const bcrypt = require('bcryptjs');
     const users = await getSheetData('USERS');
     const requestedRole = (req.query.role || req.body?.role || 'user').trim().toLowerCase();
     const isAdmin = requestedRole === 'admin';
@@ -323,39 +322,7 @@ router.get('/next-available-user', async (req, res) => {
       });
     }
 
-    // 2. If no pending user, auto-generate next sequential User/Admin ID
-    const prefix = isAdmin ? 'ADMIN' : 'USER';
-    const newUserId = await allocateUserId();
-    const newUserName = isAdmin ? `Admin ${newUserId.slice(4)}` : `User ${newUserId.slice(4)}`;
-    const defaultHash = await bcrypt.hash('user123', 10);
-
-    // Create entry in Google Sheets
-    const savedUser = await appendRow('USERS', [
-      newUserId,
-      newUserName,
-      `${prefix.toLowerCase()}-${newUserId.slice(4)}@iitkgp.ac.in`,
-      defaultHash,
-      requestedRole,
-      'Laboratory',
-      'ROOM-001',
-      '',   // fingerprintId (will be updated after hardware scan)
-      '',   // faceDescriptor (will be updated after camera scan)
-      'NOT_ENROLLED'
-    ]);
-    if (!savedUser?.success) {
-      return res.status(503).json({ success: false, message: 'Could not save the new user to Google Sheets.' });
-    }
-
-    console.log(`✨ Auto-generated new ${requestedRole} for hardware enrollment: ${newUserName} (${newUserId})`);
-
-    res.json({
-      found: true,
-      isNew: true,
-      userId: newUserId,
-      userName: newUserName,
-      role: requestedRole,
-      message: `New sequential ${requestedRole} created`
-    });
+    res.json({ found: false, message: 'Register with Google before hardware enrollment.' });
   } catch (error) {
     console.error('❌ next-available-user error:', error);
     res.status(500).json({ success: false, message: error.message });
@@ -389,8 +356,7 @@ router.get('/user-by-finger/:fingerId', async (req, res) => {
 
     if (matches.length > 1) {
       console.warn(`⚠️ [FP-CONFLICT] Slot ${targetFp} is claimed by ${matches.length} users: ${matches.map(m => `${m.userid}:${m.username}`).join(', ')}`);
-      console.warn(`⚠️ [FP-CONFLICT] Using most recently updated row (${matches[matches.length - 1].username}); re-enroll to fix permanently.`);
-      user = matches[matches.length - 1];
+      return res.status(409).json({ found: false, message: 'Fingerprint slot conflict. Ask an admin to re-enroll.' });
     } else if (matches.length === 1) {
       user = matches[0];
     }
@@ -463,7 +429,7 @@ router.post('/enrollment-complete', async (req, res) => {
       fingerprintId: fingerId,
       enrolledAt: new Date().toISOString(),
       userName,
-      role: role || 'user',
+      role: user.role || 'user',
       faceEnrolled: isFaceEnrolled,
       faceEnrolledAt: isFaceEnrolled ? (existingStatus?.faceEnrolledAt || new Date().toISOString()) : null,
     });
@@ -489,8 +455,8 @@ router.post('/enrollment-complete', async (req, res) => {
         user.userid || user.userId || userId,
         userName || user.username || user.name || 'User',
         user.email || '',
-        user.password || '$2a$10$qSbfQoa5HHuxXzaTM4BnzuZGfscQPGgSQHyHhgCeN2Vn9Wbr/DcHu',
-        role || user.role || 'user',
+        user.uin,
+        user.role || 'user',
         user.department || 'Laboratory',
         user.authorized_rooms || 'ROOM-001',
         fingerId.toString(),       // fingerprintId — this is the new data
@@ -719,7 +685,7 @@ router.post('/bind-fingerprint', async (req, res) => {
         user.userid || user.userId || userId,
         user.username || user.name || 'User',
         user.email || '',
-        user.password || '$2a$10$qSbfQoa5HHuxXzaTM4BnzuZGfscQPGgSQHyHhgCeN2Vn9Wbr/DcHu',
+        user.uin,
         user.role || 'user',
         user.department || 'Laboratory',
         user.authorized_rooms || 'ROOM-001',

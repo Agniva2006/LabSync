@@ -1,10 +1,10 @@
 const express = require('express');
 const router = express.Router();
-const bcrypt = require('bcryptjs');
+const { makeUin } = require('../services/userSchema');
 const jwt = require('jsonwebtoken');
-const { JWT_SECRET } = require('../middleware/authMiddleware');
+const { JWT_SECRET, verifyToken } = require('../middleware/authMiddleware');
 const { validateRequest, schemas } = require('../middleware/validationMiddleware');
-const { getSheetData, appendRow, findRowIndex, updateRow, allocateUserId } = require('../services/sheetsService');
+const { getSheetData, appendRow, allocateUserId } = require('../services/sheetsService');
 const { createNotification } = require('../services/notificationService');
 const { google } = require('googleapis');
 const googleClient = new google.auth.OAuth2();
@@ -31,280 +31,69 @@ async function verifyGoogle(req, res, next) {
     if (!claims.sub || claims.email_verified !== true || !email ||
         (!email.endsWith('@gmail.com') && !claims.hd)) throw new Error();
     req.googleEmail = email;
+    req.googleSubject = claims.sub;
   } catch {
     return res.status(401).json({ success: false, message: 'Use a verified Gmail or Google Workspace account.' });
   }
   next();
 }
 
-function issueSession(res, user) {
-  const userId = user.userid || user.userId;
-  const userName = user.username || user.name;
-  const role = user.role || 'user';
-
-  // Issue JWT
-  const token = jwt.sign(
-    { userId, role, email: user.email, name: userName },
-    JWT_SECRET,
-    { expiresIn: '7d' }
-  );
-
-  console.log(`✅ User logged in: ${userName} (${userId}) [role: ${role}]`);
-
-  res.status(200).json({
-    success: true,
-    message: 'Login successful',
-    token,
-    user: {
-      userId,
-      name: userName,
-      email: user.email,
-      role,
-      department: user.department || '',
-      faceStatus: user.facestatus || user.faceStatus || 'NOT_ENROLLED',
-      fingerprintId: user.fingerprintid || user.fingerprintId || '',
-    },
-  });
+function profile(user) {
+  return {
+    userId: user.userid || user.userId, uin: user.uin || user.UIN,
+    name: user.username || user.name, email: user.email, role: user.role || 'user',
+    department: user.department || '', authorizedRooms: user.authorized_rooms || '',
+    faceStatus: user.facestatus || user.faceStatus || 'NOT_ENROLLED',
+    fingerprintId: user.fingerprintid || user.fingerprintId || '',
+  };
 }
 
-router.post('/google', authLimiter, verifyGoogle, async (req, res) => {
+function issueSession(req, res, record, status = 200) {
+  const user = profile(record);
+  const { userId, role, email, name } = user;
+  const token = jwt.sign({ userId, role, email, name, googleSub: req.googleSubject },
+    JWT_SECRET, { expiresIn: '7d' });
+  res.status(status).json({ success: true, user, token });
+}
+
+async function identify(req, res, next) {
   try {
-    const users = await getSheetData('USERS');
-    const user = users.find(u => u.email?.trim().toLowerCase() === req.googleEmail);
-    if (!user) return res.status(404).json({ success: false, message: 'Create a LabSync account first.' });
-    return issueSession(res, user);
+    const users = await getSheetData('USERS', { fresh: true, required: true });
+    const matches = users.filter(u => u.email?.trim().toLowerCase() === req.googleEmail);
+    if (matches.length > 1) return res.status(409).json({ success: false, message: 'Duplicate email. Contact your administrator.' });
+    req.account = matches[0];
+    next();
   } catch {
-    return res.status(503).json({ success: false, message: 'Could not load account.' });
+    res.status(503).json({ success: false, message: 'Account database unavailable.' });
   }
+}
+
+router.post('/google', authLimiter, verifyGoogle, identify, (req, res) => {
+  if (!req.account) return res.status(404).json({ success: false, message: 'Create a LabSync account first.' });
+  return issueSession(req, res, req.account);
 });
 
-// ==================== POST /api/auth/register ====================
-router.post('/register', authLimiter, validateRequest(schemas.register), verifyGoogle, async (req, res) => {
+router.post('/register', authLimiter, validateRequest(schemas.register), verifyGoogle, identify, async (req, res) => {
   try {
-    const { name, password, department } = req.body;
+    if (req.account) return res.status(409).json({ success: false, message: 'Already registered. Sign in with Google.' });
+    const { name, department } = req.body;
     const email = req.googleEmail;
-    if (req.body.email.trim().toLowerCase() !== email) {
-      return res.status(403).json({ success: false, message: 'Use the email of the selected Google account.' });
-    }
-
-    const users = await getSheetData('USERS');
-    const existing = users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
-    if (existing) {
-      return res.status(400).json({ success: false, message: 'Email already registered' });
-    }
-
-    // NOTE: We no longer pre-reserve a fingerprint slot at registration.
-    // Reserving "maxFpId + 1" here was the root cause of "wrong user matched":
-    // the slot number was never actually loaded on the physical sensor, and
-    // later the sensor matching that slot resolved to this unrelated account.
-    // The real slot is assigned by the hardware during enrollment
-    // (enrollment-complete) and written to Sheets there.
-
-    // Hash password
-    const hashedPassword = await bcrypt.hash(password, 10);
     const userId = await allocateUserId();
-    // Public self-registration ALWAYS creates a normal user. Elevating to admin
-    // from an unauthenticated form let anyone grant themselves full access.
-    // Admin accounts are provisioned by an existing admin (POST /api/admin/users).
-    const assignedRole = 'user';
-
-    // Save to USERS sheet
-    // Columns: userId | username | email | password | role | department | authorized_rooms | fingerprintId | faceDescriptor | faceStatus
-    const savedUser = await appendRow('USERS', [
-      userId,
-      name,
-      email,
-      hashedPassword,
-      assignedRole,
-      department,
-      'ROOM-001',   // default authorized_rooms
-      '',           // fingerprintId — assigned by hardware during ESP32 enrollment
-      '',           // faceDescriptor
-      'NOT_ENROLLED', // faceStatus
+    const uin = makeUin(userId);
+    const saved = await appendRow('USERS', [
+      userId, name, email, uin, 'user', department, 'ROOM-001', '', '', 'NOT_ENROLLED',
     ]);
-    if (!savedUser?.success) {
-      return res.status(503).json({ success: false, message: 'Could not save the new user to Google Sheets. Please retry.' });
-    }
-    // Issue JWT with assignedRole
-    const token = jwt.sign(
-      { userId, role: assignedRole, email, name },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    // Welcome notification
-    await createNotification(userId, '👋 Welcome to LabSync!', `Your account has been created as ${assignedRole.toUpperCase()}. Enroll your fingerprint & face on the lab terminal to enable door access.`, 'info');
-
-    console.log(`✅ User registered: ${name} (${userId}) [role: ${assignedRole}]`);
-
-    res.status(201).json({
-      success: true,
-      message: 'Registration successful',
-      token,
-      user: {
-        userId,
-        name,
-        email,
-        role: assignedRole,
-        department,
-        fingerprintId: '', // assigned by hardware during enrollment
-        faceStatus: 'NOT_ENROLLED',
-      },
-    });
-  } catch (error) {
-    console.error('❌ Registration error:', error);
-    res.status(500).json({ success: false, message: error.message || 'Registration failed' });
+    if (!saved?.success) throw new Error('Account write failed');
+    createNotification(userId, 'Welcome to LabSync!', 'Enroll your fingerprint and face at the terminal.', 'info')
+      .catch(() => console.warn('Welcome notification unavailable'));
+    issueSession(req, res, { userId, uin, name, email, department, role: 'user', authorized_rooms: 'ROOM-001' }, 201);
+  } catch {
+    res.status(503).json({ success: false, message: 'Registration unavailable. Please retry.' });
   }
 });
 
-// ==================== POST /api/auth/login ====================
-router.post('/login', authLimiter, validateRequest(schemas.login), async (req, res) => {
-  try {
-    const { email, password } = req.body;
-
-    const users = await getSheetData('USERS');
-    const user = users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
-
-    if (!user) {
-      return res.status(401).json({ success: false, message: 'Invalid email or password' });
-    }
-
-    // Support both bcrypt hashed and legacy plaintext (migration period)
-    let isMatch = false;
-    const storedPassword = user.password || '';
-    
-    if (storedPassword.startsWith('$2')) {
-      // Bcrypt hash
-      isMatch = await bcrypt.compare(password, storedPassword);
-    } else {
-      // Legacy plaintext — compare directly, then migrate to hash
-      isMatch = storedPassword === password;
-      if (isMatch) {
-        // Migrate to bcrypt
-        const hashed = await bcrypt.hash(password, 10);
-        const rowIndex = await findRowIndex('USERS', 'email', email);
-        if (rowIndex !== -1) {
-          await updateRow('USERS', rowIndex, [
-            user.userid || user.userId,
-            user.username || user.name,
-            user.email,
-            hashed,
-            user.role,
-            user.department,
-            user.authorized_rooms || '',
-            user.fingerprintid || user.fingerprintId || '',
-            user.facedescriptor || user.faceDescriptor || '',
-            user.facestatus || user.faceStatus || 'NOT_ENROLLED',
-          ]);
-          console.log(`🔄 Migrated password to bcrypt for: ${email}`);
-        }
-      }
-    }
-
-    if (!isMatch) {
-      return res.status(401).json({ success: false, message: 'Invalid email or password' });
-    }
-
-    return issueSession(res, user);
-  } catch (error) {
-    console.error('❌ Login error:', error);
-    res.status(500).json({ success: false, message: error.message || 'Login failed' });
-  }
-});
-
-// ==================== PUT /api/auth/change-password ====================
-router.put('/change-password', async (req, res) => {
-  try {
-    const { userId, oldPassword, newPassword } = req.body;
-
-    if (!userId || !oldPassword || !newPassword) {
-      return res.status(400).json({ success: false, message: 'All fields are required' });
-    }
-    if (newPassword.length < 8) {
-      return res.status(400).json({ success: false, message: 'New password must be at least 8 characters' });
-    }
-
-    const users = await getSheetData('USERS');
-    const user = users.find(u => (u.userid || u.userId) === userId);
-
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found' });
-    }
-
-    // Verify old password
-    let isMatch = false;
-    if ((user.password || '').startsWith('$2')) {
-      isMatch = await bcrypt.compare(oldPassword, user.password);
-    } else {
-      isMatch = user.password === oldPassword;
-    }
-
-    if (!isMatch) {
-      return res.status(401).json({ success: false, message: 'Current password is incorrect' });
-    }
-
-    const hashedNew = await bcrypt.hash(newPassword, 10);
-    const rowIndex = await findRowIndex('USERS', 'userid', userId);
-
-    if (rowIndex !== -1) {
-      await updateRow('USERS', rowIndex, [
-        user.userid || user.userId,
-        user.username || user.name,
-        user.email,
-        hashedNew,
-        user.role,
-        user.department,
-        user.authorized_rooms || '',
-        user.fingerprintid || user.fingerprintId || '',
-        user.facedescriptor || user.faceDescriptor || '',
-        user.facestatus || user.faceStatus || 'NOT_ENROLLED',
-      ]);
-    }
-
-    await createNotification(userId, '🔐 Password Changed', 'Your password was updated successfully.', 'info');
-
-    console.log(`✅ Password changed for user: ${userId}`);
-    res.status(200).json({ success: true, message: 'Password changed successfully' });
-  } catch (error) {
-    console.error('❌ Password change error:', error);
-    res.status(500).json({ success: false, message: error.message || 'Failed to change password' });
-  }
-});
-
-// ==================== GET /api/auth/me ====================
-// Verify token and return current user info
-router.get('/me', async (req, res) => {
-  try {
-    const header = req.headers['authorization'];
-    if (!header || !header.startsWith('Bearer ')) {
-      return res.status(401).json({ success: false, message: 'No token' });
-    }
-    const token = header.split(' ')[1];
-    const decoded = jwt.verify(token, JWT_SECRET);
-
-    const users = await getSheetData('USERS');
-    const user = users.find(u => (u.userid || u.userId) === decoded.userId);
-
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found' });
-    }
-
-    res.json({
-      success: true,
-      user: {
-        userId: user.userid || user.userId,
-        name: user.username || user.name,
-        email: user.email,
-        role: user.role,
-        department: user.department,
-        faceStatus: user.facestatus || user.faceStatus || 'NOT_ENROLLED',
-        fingerprintId: user.fingerprintid || user.fingerprintId || '',
-        authorizedRooms: user.authorized_rooms || '',
-      },
-    });
-  } catch (error) {
-    res.status(401).json({ success: false, message: 'Invalid token' });
-  }
+router.get('/me', verifyToken, (req, res) => {
+  res.json({ success: true, user: profile(req.account) });
 });
 
 module.exports = router;

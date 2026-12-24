@@ -134,16 +134,15 @@ class ApiService {
 
   // ==================== AUTHENTICATION ====================
 
-  Future<Map<String, dynamic>> login(String email, String password, {String? idToken}) async {
-    final url = Uri.parse('$baseUrl/auth/${idToken == null ? 'login' : 'google'}');
-    print('📡 Attempting login for: $email');
+  Future<Map<String, dynamic>> login(String idToken) async {
+    final url = Uri.parse('$baseUrl/auth/google');
 
     try {
       final response = await http
           .post(
             url,
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(idToken != null ? {'idToken': idToken} : {'email': email, 'password': password}),
+            body: jsonEncode({'idToken': idToken}),
           )
           .timeout(_defaultTimeout);
 
@@ -151,7 +150,6 @@ class ApiService {
 
       if (response.statusCode == 200 && data['success'] == true) {
         await saveToken(data['token']);
-        print('✅ Login successful for: $email');
         return {
           'success': true,
           'token': data['token'],
@@ -181,14 +179,10 @@ class ApiService {
 
   Future<Map<String, dynamic>> register(
     String name,
-    String email,
-    String password,
     String department, {
     required String idToken,
-    String role = 'user',
   }) async {
     final url = Uri.parse('$baseUrl/auth/register');
-    print('📡 Registering user: $email [Role: $role]');
 
     try {
       final response = await http
@@ -198,10 +192,7 @@ class ApiService {
             body: jsonEncode({
               'idToken': idToken,
               'name': name,
-              'email': email,
-              'password': password,
               'department': department,
-              'role': role,
             }),
           )
           .timeout(_defaultTimeout);
@@ -210,7 +201,6 @@ class ApiService {
 
       if (response.statusCode == 201 && data['success'] == true) {
         await saveToken(data['token']);
-        print('✅ Registration successful for: $email');
         return {
           'success': true,
           'token': data['token'],
@@ -235,55 +225,6 @@ class ApiService {
       };
     }
   }
-
-  Future<Map<String, dynamic>> changePassword(
-    String userId,
-    String oldPassword,
-    String newPassword,
-  ) async {
-    final url = Uri.parse('$baseUrl/auth/change-password');
-    print('📡 Changing password for user: $userId');
-
-    try {
-      final response = await http
-          .put(
-            url,
-            headers: await _getAuthHeaders(),
-            body: jsonEncode({
-              'userId': userId,
-              'oldPassword': oldPassword,
-              'newPassword': newPassword,
-            }),
-          )
-          .timeout(_defaultTimeout);
-
-      final data = jsonDecode(response.body);
-
-      if (response.statusCode == 200 && data['success'] == true) {
-        print('✅ Password changed successfully');
-        return {
-          'success': true,
-          'message': data['message'] ?? 'Password changed successfully',
-        };
-      } else {
-        return {
-          'success': false,
-          'message': data['message'] ?? 'Failed to change password',
-        };
-      }
-    } on TimeoutException {
-      return {
-        'success': false,
-        'message': 'Connection timeout. Please check your internet.',
-      };
-    } catch (e) {
-      return {
-        'success': false,
-        'message': 'Network error: $e',
-      };
-    }
-  }
-
 
   // ==================== LATENCY BENCHMARK ====================
 
@@ -583,6 +524,19 @@ class ApiService {
         'success': false,
         'message': 'Network error: $e',
       };
+    }
+  }
+
+  Future<bool> setAccountRole(String id, String role) async {
+    try {
+      final response = await http.put(
+        Uri.parse('$baseUrl/admin/users/${Uri.encodeComponent(id)}/role'),
+        headers: await _getAuthHeaders(),
+        body: jsonEncode({'role': role}),
+      ).timeout(_defaultTimeout);
+      return response.statusCode == 200 && jsonDecode(response.body)['success'] == true;
+    } catch (_) {
+      return false;
     }
   }
 

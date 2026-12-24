@@ -4,7 +4,6 @@ import '../../core/constants.dart';
 import '../../widgets/glass_card.dart';
 import '../../services/api_service.dart';
 import '../../core/current_user.dart';
-import '../../utils/validators.dart';
 import 'users_list_screen.dart';
 import 'equipment_list_screen.dart';
 import 'bulk_import_screen.dart';
@@ -112,16 +111,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                               color: AppColors.neonCyan, fontSize: 14),
                         ),
                         const SizedBox(height: 16),
-                        OutlinedButton.icon(
-                          onPressed: _showEditProfileSheet,
-                          icon: const Icon(Icons.edit, size: 16),
-                          label: const Text('Change Password'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.neonCyan,
-                            side: BorderSide(
-                                color: AppColors.neonCyan.withOpacity(0.5)),
-                          ),
-                        ),
+                        Text('UIN: ${CurrentUser.uin}', style: const TextStyle(color: AppColors.neonCyan)),
                       ],
                     ),
                   ),
@@ -319,158 +309,6 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
               child: const Text('Close',
                   style: TextStyle(color: AppColors.textSecondary)))
         ],
-      ),
-    );
-  }
-
-  void _showEditProfileSheet() {
-    final oldPassController = TextEditingController();
-    final newPassController = TextEditingController();
-    final confirmPassController = TextEditingController();
-    bool isUpdating = false;
-    bool obscureOld = true;
-    bool obscureNew = true;
-    bool obscureConfirm = true;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: AppColors.surfaceDark,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (context) => StatefulBuilder(
-        builder: (context, setModalState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-              20, 20, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Change Password',
-                  style: TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold)),
-              const SizedBox(height: 20),
-              TextField(
-                controller: oldPassController,
-                obscureText: obscureOld,
-                decoration: InputDecoration(
-                  labelText: 'Old Password',
-                  labelStyle: const TextStyle(color: AppColors.textSecondary),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      obscureOld ? Icons.visibility_off : Icons.visibility,
-                      color: AppColors.textMuted,
-                    ),
-                    onPressed: () =>
-                        setModalState(() => obscureOld = !obscureOld),
-                  ),
-                ),
-                style: const TextStyle(color: AppColors.textPrimary),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: newPassController,
-                obscureText: obscureNew,
-                decoration: InputDecoration(
-                  labelText: 'New Password',
-                  labelStyle: const TextStyle(color: AppColors.textSecondary),
-                  helperText: 'Min 8 chars, 1 number, 1 special char',
-                  helperStyle:
-                      TextStyle(color: AppColors.textMuted, fontSize: 11),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      obscureNew ? Icons.visibility_off : Icons.visibility,
-                      color: AppColors.textMuted,
-                    ),
-                    onPressed: () =>
-                        setModalState(() => obscureNew = !obscureNew),
-                  ),
-                ),
-                style: const TextStyle(color: AppColors.textPrimary),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: confirmPassController,
-                obscureText: obscureConfirm,
-                decoration: InputDecoration(
-                  labelText: 'Confirm New Password',
-                  labelStyle: const TextStyle(color: AppColors.textSecondary),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      obscureConfirm ? Icons.visibility_off : Icons.visibility,
-                      color: AppColors.textMuted,
-                    ),
-                    onPressed: () =>
-                        setModalState(() => obscureConfirm = !obscureConfirm),
-                  ),
-                ),
-                style: const TextStyle(color: AppColors.textPrimary),
-              ),
-              const SizedBox(height: 24),
-              ElevatedButton(
-                onPressed: isUpdating
-                    ? null
-                    : () async {
-                        // ✅ Validate password before submitting
-                        final passwordError =
-                            Validators.validatePassword(newPassController.text);
-                        if (passwordError != null) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(passwordError),
-                              backgroundColor: AppColors.danger,
-                            ),
-                          );
-                          return;
-                        }
-
-                        // ✅ Check if passwords match
-                        if (newPassController.text !=
-                            confirmPassController.text) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Passwords do not match'),
-                              backgroundColor: AppColors.danger,
-                            ),
-                          );
-                          return;
-                        }
-
-                        setModalState(() => isUpdating = true);
-                        final result = await _apiService.changePassword(
-                            CurrentUser.userId,
-                            oldPassController.text,
-                            newPassController.text);
-                        setModalState(() => isUpdating = false);
-
-                        if (result['success'] == true) {
-                          Navigator.pop(context);
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                              content: Text(result['message']),
-                              backgroundColor: AppColors.success));
-                        } else {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                              content: Text(result['message']),
-                              backgroundColor: AppColors.danger));
-                        }
-                      },
-                style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.neonCyan,
-                    foregroundColor: AppColors.bgDark,
-                    padding: const EdgeInsets.symmetric(vertical: 16)),
-                child: isUpdating
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Text('Update Password',
-                        style: TextStyle(fontWeight: FontWeight.bold)),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

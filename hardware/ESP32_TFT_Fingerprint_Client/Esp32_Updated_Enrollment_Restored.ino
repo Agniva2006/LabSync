@@ -241,7 +241,7 @@ constexpr uint32_t FACE_ALIGNMENT_MS = 2000;
 constexpr uint32_t FACE_FRAME_FRESH_MS = 1000;
 constexpr uint32_t CAPTURE_RESULT_SHOW_MS = 1200;
 constexpr uint32_t LIVE_VIEW_TIME_MS = 67000; // preserve original total verification window
-constexpr uint32_t FACE_REQUEST_INTERVAL_MS = 2000;
+constexpr uint32_t FACE_REQUEST_INTERVAL_MS = 700;
 constexpr uint32_t ENROLL_MAX_TIME_MS = 90000;
 constexpr uint32_t ENROLL_NO_PROGRESS_MS = 45000;
 constexpr uint32_t FACE_UPLOAD_TIMEOUT_MS = 30000;
@@ -2845,7 +2845,7 @@ bool takeFaceResult(uint32_t session, FaceRequestMode expectedMode, bool &succes
     faceNextAllowedAt = now + 3000;
   } else {
     faceRateFailures = 0;
-    faceNextAllowedAt = now + FACE_REQUEST_INTERVAL_MS;
+    faceNextAllowedAt = success ? 0 : now + FACE_REQUEST_INTERVAL_MS;
   }
   return true;
 }
@@ -3023,12 +3023,12 @@ bool runLiveFaceSession(FaceRequestMode mode, const String &userId, const String
       }
       if (!aligning && suitableFrame) { aligning = true; alignmentStarted = now; }
       if (aligning) {
-        countdown = alignmentSecondsRemaining(now, alignmentStarted);
+        countdown = enrolling ? alignmentSecondsRemaining(now, alignmentStarted) : 0;
         top = countdown ? "Align your face" : "Image capturing...";
         bottom = enrolling && required > 0 ? "Accepted " + String(accepted) + "/" + String(required)
                                            : "Look at the camera; hold still";
         // Never upload the cached frame from before the countdown ended.
-        const bool afterDeadline = static_cast<int32_t>(frameCapturedAt - (alignmentStarted + FACE_ALIGNMENT_MS)) >= 0;
+        const bool afterDeadline = !enrolling || static_cast<int32_t>(frameCapturedAt - (alignmentStarted + FACE_ALIGNMENT_MS)) >= 0;
         if (countdown == 0 && suitableFrame && afterDeadline &&
             startFaceRequestAsync(mode, session, userId, roomId, jpegBuffer, length)) {
           ++attempts;
@@ -3036,7 +3036,7 @@ bool runLiveFaceSession(FaceRequestMode mode, const String &userId, const String
           reticle = enrolling ? COLOR_YELLOW : COLOR_CYAN;
           top = "Image capturing...";
           bottom = "Sending image; live preview active";
-          Serial.printf("[CAPTURE] Attempt %d: fresh JPEG queued after 2-second alignment\n", attempts);
+          Serial.printf("[CAPTURE] Attempt %d: fresh locally detected JPEG queued\n", attempts);
         }
       } else {
         if (!top.length()) top = "Align your face";

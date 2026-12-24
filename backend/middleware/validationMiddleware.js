@@ -24,15 +24,8 @@ const validateRequest = (schema) => {
 
 const registerSchema = z.object({
   idToken: z.string().min(1).max(8192),
-  name: z.string().min(2, "Name must be at least 2 characters"),
-  email: z.string().email("Invalid email format"),
-  password: z.string().min(8, "Password must be at least 8 characters"),
-  department: z.string().min(2, "Department is required"),
-});
-
-const loginSchema = z.object({
-  email: z.string().email("Invalid email format"),
-  password: z.string().min(1, "Password is required"),
+  name: z.string().trim().min(2).max(100),
+  department: z.string().trim().min(2).max(100),
 });
 
 const createRequestSchema = z.object({
@@ -68,7 +61,6 @@ module.exports = {
   validateRequest,
   schemas: {
     register: registerSchema,
-    login: loginSchema,
     createRequest: createRequestSchema,
     qrScan: qrScanSchema,
     roleUpdate: roleUpdateSchema,
