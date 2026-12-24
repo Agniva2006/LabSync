@@ -312,22 +312,6 @@ async function startServer() {
       }
     });
 
-    // Approved USERS migration, scoped to this one production rollout.
-    if (process.env.K_SERVICE === 'labsync' &&
-        /^labsync-00035-[a-z0-9]+$/.test(process.env.K_REVISION || '')) {
-      const target = '1swE1x8y7xNFaPFZovR9BJ6usq7baM3gGkXqNI8cgWmI';
-      if (getStorageMode().spreadsheetId !== target) throw new Error('Unexpected migration target');
-      const { migrateUsers } = require('./services/sheetsService');
-      const preview = await migrateUsers(false);
-      if (preview.pending) {
-        await migrateUsers(true);
-        const verified = await migrateUsers(false);
-        if (verified.pending || verified.accounts !== preview.accounts) {
-          throw new Error('USERS migration verification failed');
-        }
-      }
-    }
-
     // Start server FIRST (don't wait for face service)
     app.listen(PORT, '0.0.0.0', () => {
       console.log('\n🚀 ========================================');
