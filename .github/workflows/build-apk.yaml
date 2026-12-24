@@ -1,7 +1,13 @@
 name: Build Flutter APK
 
 on:
-  workflow_dispatch:  # Manual trigger only
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-apk.yaml'
+      - 'android/gradle/wrapper/gradle-wrapper.properties'
+      - 'android/settings.gradle'
 
 jobs:
   build-apk:
@@ -21,12 +27,20 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          flutter-version: '3.44.9'
           
       - name: Get dependencies
         run: flutter pub get
         
       - name: Build APK
-        run: flutter build apk --release --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
+        env:
+          GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          args=()
+          if [[ -n "$GOOGLE_WEB_CLIENT_ID" ]]; then
+            args+=("--dart-define=GOOGLE_WEB_CLIENT_ID=$GOOGLE_WEB_CLIENT_ID")
+          fi
+          flutter build apk --release "${args[@]}"
         
       - name: Show Android OAuth SHA-1 for this APK
         run: |
