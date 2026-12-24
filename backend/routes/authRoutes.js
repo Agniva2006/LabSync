@@ -20,8 +20,8 @@ const authLimiter = rateLimit({
 });
 
 async function verifyGoogle(req, res, next) {
-  const audience = process.env.GOOGLE_WEB_CLIENT_ID?.trim();
-  if (!audience) return res.status(503).json({ success: false, message: 'Google sign-in is not configured.' });
+  const audience = process.env.GOOGLE_WEB_CLIENT_ID?.trim() ||
+    '460952407297-j1dn0dhe4lhag20es2s806kkf9l7brqe.apps.googleusercontent.com';
   try {
     const idToken = req.body?.idToken;
     if (typeof idToken !== 'string' || !idToken || idToken.length > 8192) throw new Error();

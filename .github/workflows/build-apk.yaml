@@ -28,6 +28,14 @@ jobs:
       - name: Build APK
         run: flutter build apk --release --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
         
+      - name: Show Android OAuth SHA-1 for this APK
+        run: |
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          set -o pipefail
+          digest=$("$signer" verify --print-certs build/app/outputs/flutter-apk/app-release.apk | awk '/certificate SHA-1 digest/ {print toupper($NF)}')
+          [[ "$digest" =~ ^[0-9A-F]{40}$ ]]
+          echo "Android SHA-1: $(echo "$digest" | sed 's/../&:/g;s/:$//')" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

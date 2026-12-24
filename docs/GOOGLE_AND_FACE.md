@@ -8,13 +8,13 @@ Use [Cloud Run metrics](https://console.cloud.google.com/run/detail/asia-south1/
 ## Google accounts
 
 1. In one Google Cloud project, configure the OAuth consent screen and a Web application client. Add test accounts if the consent screen is in testing. For Flutter web, register the exact JavaScript origin including the port.
-2. For Android, add a separate Android OAuth client for com.labsync.iitkgp and the SHA-1 of each signing certificate used. The APK workflow needs the repository variable GOOGLE_WEB_CLIENT_ID. Register the certificate of the actual installed build.
-3. Set GOOGLE_WEB_CLIENT_ID to the **Web** client ID in the backend environment and pass the identical ID to Flutter. No OAuth client secret belongs in the app. Google Sheets still needs its own service account.
+2. For Android, add a separate Android OAuth client for com.labsync.iitkgp and the SHA-1 of each signing certificate used. The APK workflow displays the signing SHA-1 in the run summary. Register that exact APK certificate. The current build uses debug signing, so a fresh runner can produce a different certificate. Use a stable signing key for distribution.
+3. Flutter and the backend default to the LabSync Web client ID. To override it, set GOOGLE_WEB_CLIENT_ID in both the backend environment and Flutter build (GitHub Actions repository variable for CI). No OAuth client secret belongs in the app. Google Sheets still needs its own service account.
 4. For iOS, register the Runner bundle ID, set the Xcode build setting GOOGLE_REVERSED_CLIENT_ID to its reversed client ID and also pass --dart-define=GOOGLE_IOS_CLIENT_ID=YOUR_IOS_ID.
 
 ~~~sh
 flutter pub get
-flutter run --dart-define=GOOGLE_WEB_CLIENT_ID=YOUR_WEB_ID.apps.googleusercontent.com
+flutter run
 ~~~
 
 Existing users and admins can continue with Google when their stored email matches the verified Gmail or Workspace address. Password login remains available. New users enter profile details and a password, then select the matching Google account. An administrator must provision admin access. Review stored admin email addresses before enabling sign-in, especially after any Workspace address reassignment.

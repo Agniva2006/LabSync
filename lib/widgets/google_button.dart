@@ -15,7 +15,10 @@ class GoogleButton extends StatefulWidget {
 }
 
 class _GoogleButtonState extends State<GoogleButton> {
-  static const webId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+  static const _configuredId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
+  static const webId = _configuredId == ''
+      ? '460952407297-j1dn0dhe4lhag20es2s806kkf9l7brqe.apps.googleusercontent.com'
+      : _configuredId;
   static const iosId = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
   static final initialization = GoogleSignIn.instance.initialize(
     clientId: kIsWeb ? webId : (defaultTargetPlatform == TargetPlatform.iOS && iosId.isNotEmpty ? iosId : null),
@@ -33,10 +36,6 @@ class _GoogleButtonState extends State<GoogleButton> {
   }
 
   Future<void> setup() async {
-    if (webId.isEmpty) {
-      error = 'Google sign-in needs GOOGLE_WEB_CLIENT_ID.';
-      return;
-    }
     try {
       await initialization;
       if (!mounted) return;
