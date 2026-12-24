@@ -26,7 +26,7 @@ const deviceAuth = require('./middleware/deviceAuth');
 
 // ==================== IMPORT SERVICES ====================
 const faceService = require('./services/faceService');
-const { getStorageMode } = require('./services/sheetsService');
+const { getStorageMode, getAccountSchema } = require('./services/sheetsService');
 
 // ==================== INITIALIZE EXPRESS ====================
 const app = express();
@@ -167,6 +167,8 @@ app.get('/api/status', (req, res) => {
   res.json({
     success: true,
     message: '✅ All systems operational',
+    revision: process.env.K_REVISION || 'local',
+    accountSchema: getAccountSchema(),
     uptime: process.uptime(),
     uptimeFormatted: formatUptime(process.uptime()),
     timestamp: new Date().toISOString(),

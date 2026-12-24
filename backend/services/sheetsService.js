@@ -156,10 +156,17 @@ async function withRetry(operation, maxRetries = 3) {
 // A normal request never clears existing data. Before migration keep legacy
 // columns untouched and derive UIN from user ID when reading a record.
 let usersReady;
+let accountSchema = 'checking';
 async function prepareUsers() {
   if (!usersReady) {
-    usersReady = migrateUsers(false).then(({ layout }) => layout)
-      .catch(error => { usersReady = null; throw error; });
+    usersReady = migrateUsers(false).then(({ layout, pending }) => {
+      accountSchema = pending ? 'migration-pending' : 'uin-verified';
+      return layout;
+    }).catch(error => {
+      accountSchema = 'validation-failed';
+      usersReady = null;
+      throw error;
+    });
   }
   return usersReady;
 }
@@ -636,6 +643,7 @@ function getStorageMode() {
 }
 
 module.exports = {
+  getAccountSchema: () => accountSchema,
   migrateUsers,
   getSheetData,
   ensureSheet,
