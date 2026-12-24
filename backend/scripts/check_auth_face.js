@@ -8,7 +8,16 @@ const { google } = require('googleapis');
 process.env.JWT_SECRET = 'local-test-only-'.repeat(4);
 process.env.GOOGLE_WEB_CLIENT_ID = 'test-client';
 const sheets = require('../services/sheetsService');
-sheets.getSheetData = async () => [{ userid: 'adm', uin: '100000001', username: 'Admin', email: 'admin@gmail.com', role: 'admin' }];
+const accounts = [
+  { _rowNumber: 2, userid: 'adm', uin: '100000001', username: 'Admin', email: 'admin@gmail.com', role: 'admin' },
+  { _rowNumber: 3, userid: 'usr', uin: '100000002', username: 'User', email: 'user@gmail.com', role: 'user' },
+];
+sheets.getSheetData = async () => accounts;
+sheets.updatePartialRow = async (tab, row, updates) => {
+  assert.equal(tab, 'USERS');
+  Object.assign(accounts.find(a => a._rowNumber === row), updates);
+  return { success: true };
+};
 sheets.allocateUserId = async () => 'new';
 sheets.appendRow = async (_, row) => {
   assert.match(row[3], /^\d+$/);
@@ -47,6 +56,8 @@ async function main() {
   assert.equal(userRow(data[1], migration.map)[4], data[1][3]);
   const app = express();
   app.use(express.json(), require('../routes/authRoutes'));
+  const { verifyToken, verifyAdmin } = require('../middleware/authMiddleware');
+  app.use('/admin', verifyToken, verifyAdmin, require('../routes/adminRoutes'));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const post = (route, body) => fetch('http://127.0.0.1:' + server.address().port + route, {
@@ -64,6 +75,17 @@ async function main() {
       headers: { authorization: 'Bearer ' + token },
     });
     assert.equal((await (await me(admin.token)).json()).user.uin, '100000001');
+    const member = await (await post('/google', { idToken: 'user@gmail.com', role: 'admin' })).json();
+    assert.equal(member.user.role, 'user');
+    const promote = token => fetch('http://127.0.0.1:' + server.address().port + '/admin/users/usr/role', {
+      method: 'PUT', headers: { authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin' }),
+    });
+    assert.equal((await promote(member.token)).status, 403);
+    assert.equal((await promote(admin.token)).status, 200);
+    const promoted = await (await post('/google', { idToken: 'user@gmail.com' })).json();
+    assert.equal(promoted.user.role, 'admin');
+    assert.equal(promoted.user.uin, member.user.uin);
     const legacy = require('jsonwebtoken').sign({ userId: 'adm', role: 'admin' }, process.env.JWT_SECRET);
     assert.equal((await me(legacy)).status, 401);
     const form = { name: 'Tester', email: 'new@gmail.com', department: 'Lab', role: 'admin' };

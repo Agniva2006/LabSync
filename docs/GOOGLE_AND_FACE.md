@@ -37,4 +37,4 @@ The TFT sends the original 320?240 JPEG and faceBox as x,y,width,height,confiden
 
 ## Offline checks
 
-From backend run npm ci and then node scripts/check_auth_face.js. Tests mock Google and Sheets, exercise signed multipart enrollment and verification with a local fixture, and report warm recognition times. They do not measure deployment latency, biometric accuracy or spoof resistance.
+From backend run npm ci and then node scripts/check_users_migration.js and node scripts/check_auth_face.js. Tests mock Google and Sheets, exercise signed multipart enrollment and verification with a local fixture, and report warm recognition times. They do not measure deployment latency, biometric accuracy or spoof resistance.
