@@ -2151,7 +2151,7 @@ void prepareCameraScreen(const String &mode, const String &name) {
 
 
 
-bool postFaceVerify(const LocalFaceFrame &face, const String &userId, const String &roomId, uint8_t *jpegBuf, size_t jpegLen,
+bool postFaceVerify(const LocalFaceFrame &face, const String &userId, const String &roomId, const String &authId, uint8_t *jpegBuf, size_t jpegLen,
                     FaceBox *outBox, FaceReply *reply = nullptr);
 bool postFaceEnroll(const LocalFaceFrame &face, const String &userId, uint8_t *jpegBuf, size_t jpegLen, FaceBox *outBox,
                     FaceReply *reply = nullptr);
@@ -2586,7 +2586,7 @@ bool postMultipartStreaming(const String &path, const String &signedFields, cons
   return sent && code >= 200 && code < 300;
 }
 
-bool postFaceVerify(const LocalFaceFrame &face, const String &userId, const String &roomId, uint8_t *jpegBuf, size_t jpegLen,
+bool postFaceVerify(const LocalFaceFrame &face, const String &userId, const String &roomId, const String &authId, uint8_t *jpegBuf, size_t jpegLen,
                     FaceBox *outBox, FaceReply *reply) {
   const String boundary = "----LabSyncBoundary7344";
   const String CRLF = "\r\n";
@@ -2600,12 +2600,15 @@ bool postFaceVerify(const LocalFaceFrame &face, const String &userId, const Stri
                  "--" + boundary + CRLF +
                  "Content-Disposition: form-data; name=\"roomId\"" + CRLF + CRLF + roomId + CRLF +
                  "--" + boundary + CRLF +
+                 "Content-Disposition: form-data; name=\"authId\"" + CRLF + CRLF + authId + CRLF +
+                 "--" + boundary + CRLF +
                  "Content-Disposition: form-data; name=\"faceImage\"; "
                  "filename=\"face.jpg\"" + CRLF +
                  "Content-Type: image/jpeg" + CRLF + CRLF;
   String part3 = CRLF + "--" + boundary + "--" + CRLF;
   String response;
-  bool ok = postMultipartStreaming("/api/face/verify", userId + "\n" + roomId + "\n" + boxData, part1, jpegBuf, jpegLen, part3, response, reply);
+  bool ok = postMultipartStreaming("/api/face/verify", userId + "\n" + roomId + "\n" + authId + "\n" + boxData,
+                                   part1, jpegBuf, jpegLen, part3, response, reply);
   if (!ok) return false;
   DynamicJsonDocument doc(1024);
   int jsonStart = response.indexOf('{');
@@ -2714,7 +2717,7 @@ struct FaceJob {
   LocalFaceFrame face;
   uint32_t session;
   FaceRequestMode mode;
-  String userId, roomId;
+  String userId, roomId, authId;
   uint8_t *jpeg;
   size_t length;
 };
@@ -2722,7 +2725,7 @@ struct FaceJob {
 uint32_t beginFaceSession();
 void faceRequestWorker(void *parameter);
 bool startFaceRequestAsync(FaceRequestMode mode, uint32_t session, const String &userId,
-                           const String &roomId, const uint8_t *jpeg, size_t jpegLen);
+                           const String &roomId, const String &authId, const uint8_t *jpeg, size_t jpegLen);
 bool takeFaceResult(uint32_t session, FaceRequestMode expectedMode, bool &success, FaceBox &box);
 bool finishPendingFaceRequest(uint32_t session, FaceRequestMode mode, bool &success, FaceBox &box,
                               uint16_t reticleColor);
@@ -2758,7 +2761,7 @@ void faceRequestWorker(void *parameter) {
                 ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   if (activeFaceSession.load() == job->session) {
     if (job->mode == FACE_REQUEST_VERIFY)
-      result.success = postFaceVerify(job->face, job->userId, job->roomId, job->jpeg, job->length,
+      result.success = postFaceVerify(job->face, job->userId, job->roomId, job->authId, job->jpeg, job->length,
                                      &result.box, &result.reply);
     else if (job->mode == FACE_REQUEST_ENROLL)
       result.success = postFaceEnroll(job->face, job->userId, job->jpeg, job->length, &result.box, &result.reply);
@@ -2778,7 +2781,7 @@ bool hasJpegMarkers(const uint8_t *jpeg, size_t jpegLen) {
 }
 
 bool startFaceRequestAsync(FaceRequestMode mode, uint32_t session, const String &userId,
-                           const String &roomId, const uint8_t *jpeg, size_t jpegLen) {
+                           const String &roomId, const String &authId, const uint8_t *jpeg, size_t jpegLen) {
   if (!faceResults || faceResultsPending() || !hasJpegMarkers(jpeg, jpegLen) ||
       (faceNextAllowedAt && static_cast<int32_t>(millis() - faceNextAllowedAt) < 0)) return false;
   bool expected = false;
@@ -2799,6 +2802,7 @@ bool startFaceRequestAsync(FaceRequestMode mode, uint32_t session, const String 
   job->mode = mode;
   job->userId = userId;
   job->roomId = roomId;
+  job->authId = authId;
   job->jpeg = copy;
   job->length = jpegLen;
   job->face = jpegLocalFace; // Snapshot before preview advances.
@@ -2924,7 +2928,7 @@ uint8_t alignmentSecondsRemaining(uint32_t now, uint32_t startedAt) {
       static_cast<uint8_t>((FACE_ALIGNMENT_MS - elapsed + 999) / 1000);
 }
 
-bool runLiveFaceSession(FaceRequestMode mode, const String &userId, const String &roomId) {
+bool runLiveFaceSession(FaceRequestMode mode, const String &userId, const String &roomId, const String &authId) {
   const uint32_t session = beginFaceSession();
   const bool enrolling = mode == FACE_REQUEST_ENROLL;
   const uint32_t started = millis();
@@ -3030,7 +3034,7 @@ bool runLiveFaceSession(FaceRequestMode mode, const String &userId, const String
         // Never upload the cached frame from before the countdown ended.
         const bool afterDeadline = !enrolling || static_cast<int32_t>(frameCapturedAt - (alignmentStarted + FACE_ALIGNMENT_MS)) >= 0;
         if (countdown == 0 && suitableFrame && afterDeadline &&
-            startFaceRequestAsync(mode, session, userId, roomId, jpegBuffer, length)) {
+            startFaceRequestAsync(mode, session, userId, roomId, authId, jpegBuffer, length)) {
           ++attempts;
           aligning = false;
           reticle = enrolling ? COLOR_YELLOW : COLOR_CYAN;
@@ -3348,14 +3352,28 @@ bool getNextAvailableUser(String &outUserId, String &outUserName, String &outRol
   return outUserId.length() > 0;
 }
 
-void notifyFingerprintVerified(const String &userId, int fingerId) {
+String notifyFingerprintVerified(const String &userId, int fingerId) {
   StaticJsonDocument<256> doc;
   doc["roomId"] = ROOM_ID;
   doc["userId"] = userId;
   doc["fingerId"] = fingerId;
   String body;
   serializeJson(doc, body);
-  httpPostJson("/api/esp32/fingerprint-verified", body);
+  int status = 0;
+  const String response = httpPostJson("/api/esp32/fingerprint-verified", body, &status, 2500, 4000);
+  if (status < 200 || status >= 300 || response.length() == 0) return "";
+  StaticJsonDocument<384> result;
+  if (deserializeJson(result, response) != DeserializationError::Ok || !(result["success"] | false)) return "";
+  return result["authId"] | "";
+}
+
+void clearPendingFaceAuth(const String &authId) {
+  if (!authId.length()) return;
+  StaticJsonDocument<128> doc;
+  doc["authId"] = authId;
+  String body;
+  serializeJson(doc, body);
+  httpPostJson(String("/api/esp32/clear-pending/") + ROOM_ID, body, nullptr, 1200, 1800);
 }
 
 void openDoor() {
@@ -3458,7 +3476,7 @@ bool runFaceRegistrationOnly(const String &userId, const String &userName,
       tftShowFullScreen("CAMERA ERROR", "Unable to wake camera", COLOR_RED);
     } else {
       prepareCameraScreen("FACE REGISTRATION", userName);
-      completed = runLiveFaceSession(FACE_REQUEST_ENROLL, userId, "");
+      completed = runLiveFaceSession(FACE_REQUEST_ENROLL, userId, "", "");
       stopCamera();
     }
   }
@@ -4045,7 +4063,6 @@ void runAccessFlow(int fingerId) {
     }
   }
   tftShowFullScreen("IDENTIFIED", userName, COLOR_GREEN);
-  notifyFingerprintVerified(userId, fingerId);
   if (!faceEnrolled) {
     tftShowFullScreen("ENROLL FACE", "Step 2: Register Face", COLOR_CYAN);
     uiDelay(1200);
@@ -4058,19 +4075,27 @@ void runAccessFlow(int fingerId) {
     }
     return;
   }
+  const String authId = notifyFingerprintVerified(userId, fingerId);
+  if (!authId.length()) {
+    tftShowFullScreen("SERVER ERROR", "Fingerprint session not confirmed", COLOR_RED);
+    scheduleCoolingFan(FAN_DEFER_MS);
+    uiDelay(1200);
+    return;
+  }
   bool faceVerified = false;
   {
     FaceFingerprintPause pause;
     tftShowStatus("Waking camera...", "", COLOR_CYAN);
     if (!startCamera()) {
       stopCamera();
+      clearPendingFaceAuth(authId);
       tftShowFullScreen("CAMERA ERROR", "Camera unavailable", COLOR_RED);
       scheduleCoolingFan(FAN_DEFER_MS);
       uiDelay(700);
       return;
     }
     prepareCameraScreen("FACE VERIFICATION", userName);
-    faceVerified = runLiveFaceSession(FACE_REQUEST_VERIFY, userId, String(ROOM_ID));
+    faceVerified = runLiveFaceSession(FACE_REQUEST_VERIFY, userId, String(ROOM_ID), authId);
     stopCamera();
   }
   if (faceVerified) {
@@ -4080,6 +4105,7 @@ void runAccessFlow(int fingerId) {
     uiDelay(700);
     return;
   }
+  clearPendingFaceAuth(authId);
   tftShowFullScreen("ACCESS DENIED", "Face not matched", COLOR_RED);
   scheduleCoolingFan(FAN_DEFER_MS);   // failure
   uiDelay(700);

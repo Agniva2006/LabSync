@@ -1,11 +1,12 @@
 const express = require('express');
+const crypto = require('node:crypto');
 const router = express.Router();
 const { getSheetData, appendRow, findRowIndex, updateRow, logAccessEvent } = require('../services/sheetsService');
 const { createNotification } = require('../services/notificationService');
 const { trackFailedAttempt, clearFailedAttempts } = require('../services/securityService');
 const faceService = require('../services/faceService');
 
-const { pendingCommands, deviceStatus, enrollmentStatus, pendingFaceAuth, cameraRegistry, heartbeatCounters, stateSize } = require('../services/sharedState');
+const { pendingCommands, deviceStatus, enrollmentStatus, pendingFaceAuth, cameraRegistry, heartbeatCounters, stateSize, PENDING_FACE_AUTH_TTL_MS } = require('../services/sharedState');
 
 // ==================== DUAL AUTH — STEP 1: FINGERPRINT VERIFIED ====================
 // Called by ESP32 DevKit after fingerSearch() succeeds
@@ -13,8 +14,21 @@ router.post('/fingerprint-verified', async (req, res) => {
   try {
     const { roomId, userId, fingerId } = req.body;
 
-    if (!roomId || !userId || fingerId === undefined) {
+    if (!roomId || !userId || fingerId === undefined || !req.device) {
       return res.status(400).json({ success: false, message: 'roomId, userId, fingerId required' });
+    }
+    if (req.device.rooms?.length && !req.device.rooms.includes(String(roomId))) {
+      return res.status(403).json({ success: false, message: 'Device is not authorized for this room.' });
+    }
+
+    await faceService.initialize();
+    const normalizedUserId = String(userId).trim().toLowerCase();
+    const user = faceService.faceDatabase.get(userId) || faceService.faceDatabase.get(normalizedUserId);
+    if (!user || String(user.fingerprintId || '').trim() !== String(fingerId).trim()) {
+      return res.status(403).json({ success: false, message: 'Fingerprint slot is not linked to this user.' });
+    }
+    if (!faceService.isUserEnrolled(userId)) {
+      return res.status(409).json({ success: false, message: 'No enrolled face is available for this user.' });
     }
 
     console.log(`\n============================================================`);
@@ -24,27 +38,30 @@ router.post('/fingerprint-verified', async (req, res) => {
     // Clear failed attempts since fingerprint passed
     clearFailedAttempts(roomId);
 
-    // Store pending face auth (30s timeout)
+    // Store the one-use face step for the controller's 67 second verification window.
+    const authId = crypto.randomUUID();
     pendingFaceAuth.set(roomId, {
+      authId,
       userId,
       fingerId,
+      deviceId: req.device.id,
       timestamp: Date.now(),
       status: 'PENDING_FACE',
     });
 
-    console.log(`⏳ [BIOMETRIC-STEP 1] Pending face window opened (30s TTL) for ${userId} in Room ${roomId}`);
+    console.log(`⏳ [BIOMETRIC-STEP 1] Pending face window opened (90s TTL) for ${userId} in Room ${roomId}`);
 
     // Log to ROOM_ACCESS table
-    await logAccessEvent({
+    logAccessEvent({
       action: 'ENTRY',
       authMethod: 'FINGERPRINT',
       status: 'PENDING_FACE',
       userId: userId,
       roomId: roomId,
       details: `Fingerprint ID ${fingerId} verified — awaiting facial verification`
-    });
+    }).catch(err => console.warn('Non-blocking fingerprint audit warning:', err.message));
 
-    res.json({ success: true, message: 'Fingerprint verified — face verification pending' });
+    res.json({ success: true, authId, message: 'Fingerprint verified — face verification pending' });
   } catch (error) {
     console.error('❌ [BIOMETRIC-STEP 1-ERROR]:', error);
     res.status(500).json({ success: false, message: error.message });
@@ -56,8 +73,8 @@ router.get('/pending-face-auth/:roomId', (req, res) => {
   const { roomId } = req.params;
   const pending = pendingFaceAuth.get(roomId);
 
-  // Expire after 50 seconds (matches ESP32's 35s face window + 15s grace)
-  if (pending && Date.now() - pending.timestamp > 50000) {
+  // Match the controller's 67 second verification window with room for network retries.
+  if (pending && Date.now() - pending.timestamp > PENDING_FACE_AUTH_TTL_MS) {
     console.log(`⏰ Face auth timeout for room ${roomId}`);
     pendingFaceAuth.delete(roomId);
 
@@ -70,7 +87,7 @@ router.get('/pending-face-auth/:roomId', (req, res) => {
       'TIMEOUT',
       'true',
       'false',
-      'Face verification timeout (30s)',
+      'Face verification timed out (90s session window)',
     ]).catch(() => {});
 
     return res.json({ pending: false, timeout: true });
@@ -90,7 +107,17 @@ router.get('/pending-face-auth/:roomId', (req, res) => {
 // ==================== CLEAR PENDING ====================
 router.post('/clear-pending/:roomId', (req, res) => {
   const { roomId } = req.params;
-  pendingFaceAuth.delete(roomId);
+  const pending = pendingFaceAuth.get(roomId);
+  if (req.device?.rooms?.length && !req.device.rooms.includes(String(roomId))) {
+    return res.status(403).json({ success: false, message: 'Device is not authorized for this room.' });
+  }
+  if (pending && pending.deviceId && pending.deviceId !== req.device?.id) {
+    return res.status(403).json({ success: false, message: 'Pending access belongs to another device.' });
+  }
+  if (pending && req.body?.authId && pending.authId !== req.body.authId) {
+    return res.status(409).json({ success: false, message: 'Pending access session has changed.' });
+  }
+  if (pending) pendingFaceAuth.delete(roomId);
   res.json({ success: true, message: 'Pending state cleared' });
 });
 

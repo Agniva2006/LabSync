@@ -7,14 +7,16 @@ const { getSheetData, findRowIndex, updateRow, appendRow, logAccessEvent } = req
 const { verifyToken, verifyAdmin } = require('../middleware/authMiddleware');
 const deviceAuth = require('../middleware/deviceAuth');
 const { trackFailedAttempt, clearFailedAttempts } = require('../services/securityService');
-const { enrollmentStatus, pendingCommands } = require('../services/sharedState');
+const { enrollmentStatus, pendingFaceAuth, PENDING_FACE_AUTH_TTL_MS } = require('../services/sharedState');
 const gcsPhotoService = require('../services/gcsPhotoService');
 
 // Sign the parsed fields and JPEG digest independently of multipart boundaries.
 function authenticateFrame(req, res, next) {
   if (req.file) {
-    const { userId, roomId = '', faceBox } = req.body;
-    const fields = [userId, roomId, faceBox];
+    const { userId, roomId = '', authId = '', faceBox } = req.body;
+    const fields = req.path === '/verify'
+      ? [userId, roomId, authId, faceBox]
+      : [userId, roomId, faceBox];
     if (fields.some(field => typeof field !== 'string' || /[\r\n]/.test(field))) {
       return res.status(400).json({ success: false, message: 'Missing or invalid hardware frame fields.' });
     }
@@ -264,7 +266,7 @@ router.post('/enroll-hardware', upload.single('faceImage'), handleMulterError, a
 router.post('/verify', upload.single('faceImage'), handleMulterError, authenticateFrame, async (req, res) => {
   const reqStart = Date.now();
   try {
-    const { userId, roomId } = req.body;
+    const { userId, roomId, authId } = req.body;
     const { buffer: imageBuffer, source } = extractImageBuffer(req);
 
     console.log(`\n============================================================`);
@@ -279,10 +281,27 @@ router.post('/verify', upload.single('faceImage'), handleMulterError, authentica
       return res.status(400).json({ success: false, message: 'No face image provided (must provide multipart file or base64 faceImage).' });
     }
 
+    const pending = roomId && pendingFaceAuth.get(roomId);
+    if (!req.device || !authId || !pending || pending.status !== 'PENDING_FACE' || pending.authId !== authId ||
+        String(pending.userId).toLowerCase() !== String(userId).toLowerCase() ||
+        pending.deviceId !== req.device.id || Date.now() - pending.timestamp > PENDING_FACE_AUTH_TTL_MS) {
+      if (pending && Date.now() - pending.timestamp > PENDING_FACE_AUTH_TTL_MS) pendingFaceAuth.delete(roomId);
+      return res.status(403).json({ success: false, message: 'Fingerprint session is missing, expired, or does not match this face request.' });
+    }
+    if (req.device.rooms?.length && !req.device.rooms.includes(String(roomId))) {
+      return res.status(403).json({ success: false, message: 'Device is not authorized for this room.' });
+    }
+    pending.status = 'VERIFYING';
+
     await faceService.initialize();
 
     // Call face verification engine
     const result = await faceService.verifyFace(userId, imageBuffer, req.body.faceBox);
+
+    if (result.success && pendingFaceAuth.get(roomId) !== pending) {
+      return res.status(409).json({ success: false, message: 'Fingerprint session changed during face verification.' });
+    }
+    if (!result.success && pendingFaceAuth.get(roomId) === pending) pending.status = 'PENDING_FACE';
 
     // Archive the verification photo to GCS (best-effort, fire-and-forget) so
     // access events are re-checkable later against the stored descriptor.
@@ -330,16 +349,8 @@ router.post('/verify', upload.single('faceImage'), handleMulterError, authentica
       userName = cachedEntry.userName;
     }
 
-    // If roomId is provided and match is valid, queue door unlock command for ESP32
-    if (roomId) {
-      pendingCommands.set(roomId, {
-        command: 'face_unlock',
-        userName: userName,
-        adminId: userId,
-        timestamp: new Date().toISOString(),
-      });
-      console.log(`🔓 [DOOR-UNLOCK-QUEUED] Command 'face_unlock' queued for Room ${roomId}`);
-    }
+    // The controller opens the relay after this successful response.
+    pendingFaceAuth.delete(roomId);
 
     res.json({
       success: true,
@@ -354,6 +365,10 @@ router.post('/verify', upload.single('faceImage'), handleMulterError, authentica
     });
 
   } catch (error) {
+    const pending = req.body?.roomId && pendingFaceAuth.get(req.body.roomId);
+    if (pending && pending.authId === req.body?.authId && pending.status === 'VERIFYING') {
+      pending.status = 'PENDING_FACE';
+    }
     console.error(`❌ [FACE-VERIFY-ROUTE-ERROR]:`, error.message);
     res.status(500).json({ success: false, message: 'Failed to verify face: ' + error.message });
   }

@@ -20,11 +20,13 @@ const heartbeatCounters = new Map();  // deviceId -> Number
 //                     consistency, startedAt, lastFrameAt, finalized }
 const faceEnrollmentSessions = new Map();
 
+const PENDING_FACE_AUTH_TTL_MS = parseInt(process.env.TTL_PENDING_FACE_AUTH_MS || '90000', 10);
+
 // ==================== TTL POLICY ====================
 
 const TTL = {
-  // Face window: ESP32 allows 30s for the face step + 15s grace before giving up.
-  pendingFaceAuth: parseInt(process.env.TTL_PENDING_FACE_AUTH_MS || '90000', 10),
+  // Face window: allow the controller's 67s verification period plus network grace.
+  pendingFaceAuth: PENDING_FACE_AUTH_TTL_MS,
   // Enrollment collects several frames; allow a full attempt before discarding.
   faceEnrollmentSession: parseInt(process.env.TTL_ENROLL_SESSION_MS || '120000', 10),
   // An unacknowledged command is retried on each poll until this expires.
@@ -95,6 +97,7 @@ module.exports = {
   deviceStatus,
   enrollmentStatus,
   pendingFaceAuth,
+  PENDING_FACE_AUTH_TTL_MS,
   cameraRegistry,
   faceEnrollmentSessions,
   heartbeatCounters,
