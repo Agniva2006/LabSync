@@ -456,7 +456,8 @@ class FaceRecognitionService {
       }
       const points = await faceapi.detectFaceLandmarks(crop);
       const landmarks = points.shiftBy(x, y);
-      if (!this.evaluateLiveness(landmarks, { width, height }).isLive) {
+      const liveness = this.evaluateLiveness(landmarks, { width, height });
+      if (!liveness.isLive) {
         return { success: false, message: 'Unreliable face geometry. Look at the camera.' };
       }
       const aligned = landmarks.align(null, { useDlibAlignment: true });
@@ -464,7 +465,7 @@ class FaceRecognitionService {
       const descriptor = await faceapi.computeFaceDescriptor(input);
       if (descriptor.length !== 128 || !descriptor.every(Number.isFinite)) throw new Error('Invalid embedding');
       return { success: true, descriptor: Array.from(descriptor), landmarks,
-        box: { x, y, width, height }, score: confidence / 100,
+        box: { x, y, width, height }, score: confidence / 100, liveness,
         rotationAngle: 0, timeMs: Date.now() - start };
     } catch (error) {
       console.error('[FACE-RECOGNITION]', error.message);
@@ -704,7 +705,7 @@ class FaceRecognitionService {
       console.log(`   Confidence Score   : ${(confidence * 100).toFixed(1)}%`);
 
       // Step 5: Face plausibility check (advisory — vetoes only degenerate geometry)
-      const liveness = this.evaluateLiveness(recognitionResult.landmarks, recognitionResult.box);
+      const liveness = recognitionResult.liveness;
       console.log(`   👁️ [PLAUSIBILITY] Score: ${(liveness.score * 100).toFixed(0)}% | EAR: ${liveness.ear} | BoxRatio: ${liveness.boxRatio} | Symmetry: ${liveness.symmetry} | Pass: ${liveness.isLive ? 'YES' : 'DEGENERATE'}`);
 
       // Step 6: Decision & Result

@@ -293,8 +293,6 @@ router.post('/verify', upload.single('faceImage'), handleMulterError, authentica
     }
     pending.status = 'VERIFYING';
 
-    await faceService.initialize();
-
     // Call face verification engine
     const result = await faceService.verifyFace(userId, imageBuffer, req.body.faceBox);
 
