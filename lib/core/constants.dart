@@ -2,46 +2,46 @@ import 'package:flutter/material.dart';
 
 // ==================== COLOR PALETTE ====================
 class AppColors {
-  // Deep space dark backgrounds
-  static const Color bgDark = Color(0xFF05070A);
-  static const Color surfaceDark = Color(0xFF0F141F);
-  static const Color surfaceLight = Color(0xFF1A2232);
+  // Warm, low contrast colors for a focused laboratory workspace.
+  static const Color bgDark = Color(0xFF17231D);
+  static const Color surfaceDark = Color(0xFF202E26);
+  static const Color surfaceLight = Color(0xFF2B3A31);
 
   // Light theme backgrounds
-  static const Color bgLight = Color(0xFFF5F7FA);
+  static const Color bgLight = Color(0xFFF4F2EA);
   static const Color surfaceLightTheme = Color(0xFFFFFFFF);
-  static const Color surfaceLightSecondary = Color(0xFFE8EAF0);
+  static const Color surfaceLightSecondary = Color(0xFFE8E5DA);
 
-  // Neon Accents
-  static const Color neonCyan = Color(0xFF00F0FF);
-  static const Color neonBlue = Color(0xFF0066FF);
-  static const Color neonPurple = Color(0xFF9D00FF);
+  // Shared brand accents. Existing names are retained for compatibility.
+  static const Color neonCyan = Color(0xFF8DB69A);
+  static const Color neonBlue = Color(0xFFC7A66A);
+  static const Color neonPurple = Color(0xFF9B9E82);
 
   // Text - Dark Theme
   static const Color textPrimary = Color(0xFFFFFFFF);
-  static const Color textSecondary = Color(0xFF8892A6);
-  static const Color textMuted = Color(0xFF4B5568);
+  static const Color textSecondary = Color(0xFFB8C1B8);
+  static const Color textMuted = Color(0xFF8B968D);
 
   // Text - Light Theme
-  static const Color textPrimaryLight = Color(0xFF1A1F3A);
-  static const Color textSecondaryLight = Color(0xFF5A6478);
-  static const Color textMutedLight = Color(0xFF9CA3AF);
+  static const Color textPrimaryLight = Color(0xFF26342B);
+  static const Color textSecondaryLight = Color(0xFF5D695F);
+  static const Color textMutedLight = Color(0xFF818A80);
 
   // Status & Accents
-  static const Color neonGreen = Color(0xFF00FF9D);
-  static const Color success = Color(0xFF00FF9D);
-  static const Color warning = Color(0xFFFFB800);
-  static const Color danger = Color(0xFFFF3366);
+  static const Color neonGreen = Color(0xFF8DB69A);
+  static const Color success = Color(0xFF6F9B78);
+  static const Color warning = Color(0xFFC7A66A);
+  static const Color danger = Color(0xFFB96658);
 
   // Gradients
   static const LinearGradient primaryGradient = LinearGradient(
-    colors: [neonCyan, neonBlue],
+    colors: [neonCyan, Color(0xFF6F9278)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
 
   static const LinearGradient accentGradient = LinearGradient(
-    colors: [neonPurple, neonBlue],
+    colors: [neonCyan, neonBlue],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );

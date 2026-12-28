@@ -15,7 +15,7 @@ class LabSyncTheme {
         error: AppColors.danger,
       ),
       textTheme:
-          GoogleFonts.spaceGroteskTextTheme(ThemeData.dark().textTheme).apply(
+          GoogleFonts.interTextTheme(ThemeData.dark().textTheme).apply(
         bodyColor: AppColors.textPrimary,
         displayColor: AppColors.textPrimary,
       ),
@@ -23,11 +23,11 @@ class LabSyncTheme {
         backgroundColor: Colors.transparent,
         elevation: 0,
         centerTitle: false,
-        titleTextStyle: GoogleFonts.rajdhani(
+        titleTextStyle: GoogleFonts.inter(
           color: AppColors.neonCyan,
           fontSize: 24,
           fontWeight: FontWeight.w700,
-          letterSpacing: 2.0,
+          letterSpacing: 0.2,
         ),
         iconTheme: const IconThemeData(color: AppColors.neonCyan),
       ),
@@ -58,7 +58,7 @@ class LabSyncTheme {
           borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: AppColors.neonCyan, width: 2),
         ),
-        hintStyle: GoogleFonts.spaceGrotesk(color: AppColors.textMuted),
+        hintStyle: GoogleFonts.inter(color: AppColors.textMuted),
       ),
     );
   }

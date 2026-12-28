@@ -17,20 +17,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final List<OnboardingPage> _pages = [
     OnboardingPage(
       icon: Icons.qr_code_scanner,
-      title: 'QR Code Access',
-      description: 'Scan QR codes to borrow and return equipment instantly. No more manual paperwork!',
+      title: 'Equipment checkout',
+      description: 'Scan an equipment QR code to record a borrow or return.',
       color: AppColors.neonCyan,
     ),
     OnboardingPage(
       icon: Icons.fingerprint,
-      title: 'Biometric Security',
-      description: 'Secure fingerprint and face recognition for lab access. Your security is our priority.',
+      title: 'Lab entry',
+      description: 'Verify your fingerprint and face at the laboratory terminal.',
       color: AppColors.neonPurple,
     ),
     OnboardingPage(
       icon: Icons.analytics_outlined,
-      title: 'Real-Time Analytics',
-      description: 'Track equipment usage, room occupancy, and get insights with powerful analytics.',
+      title: 'Room and equipment status',
+      description: 'View room occupancy and check equipment records.',
       color: AppColors.success,
     ),
   ];
@@ -117,7 +117,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       vertical: 15,
                     ),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(30),
+                    borderRadius: BorderRadius.circular(10),
                     ),
                   ),
                   child: Text(
@@ -146,19 +146,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             width: 200,
             height: 200,
             decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [page.color.withOpacity(0.3), page.color],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(50),
-              boxShadow: [
-                BoxShadow(
-                  color: page.color.withOpacity(0.3),
-                  blurRadius: 30,
-                  spreadRadius: 10,
-                ),
-              ],
+              color: AppColors.surfaceDark,
+              borderRadius: BorderRadius.circular(28),
+              border: Border.all(color: page.color.withOpacity(0.3)),
             ),
             child: Icon(
               page.icon,
@@ -170,7 +160,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           Text(
             page.title,
             style: TextStyle(
-              fontSize: 32,
+              fontSize: 28,
               fontWeight: FontWeight.bold,
               color: page.color,
             ),

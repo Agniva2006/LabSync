@@ -71,7 +71,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         'Total Users',
                         stats['totalUsers']?.toString() ?? '0',
                         Icons.people,
-                        Colors.blue,
+                        AppColors.neonCyan,
                       ),
                       SizedBox(width: 16),
                       _buildStatCard(

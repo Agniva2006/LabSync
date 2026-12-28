@@ -731,15 +731,15 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                                     applicationName: 'LabSync',
                                     applicationVersion: '2.0.0',
                                     applicationIcon: const Icon(
-                                        Icons.hexagon_outlined,
+                                        Icons.menu_book_outlined,
                                         color: AppColors.neonCyan),
                                     children: [
                                       const Text(
-                                        'Smart Laboratory Access & Asset Tracking System',
+                                        'Laboratory access and equipment records.',
                                       ),
                                       const SizedBox(height: 8),
                                       const Text(
-                                          'Features: QR Tracking, Face Recognition, Dual Auth'),
+                                          'QR equipment records and terminal verification.'),
                                       const SizedBox(height: 8),
                                       const Text('Developed for IIT Kharagpur'),
                                     ],

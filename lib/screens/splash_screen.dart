@@ -120,21 +120,14 @@ class _SplashScreenState extends State<SplashScreen>
 
             const SizedBox(height: 30),
 
-            ShaderMask(
-              shaderCallback: (bounds) => const LinearGradient(
-                colors: [AppColors.neonCyan, AppColors.neonPurple],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ).createShader(bounds),
-              child: const Text(
+            const Text(
                 'LABSYNC',
                 style: TextStyle(
                   fontSize: 42,
                   fontWeight: FontWeight.bold,
-                  letterSpacing: 4,
-                  color: Colors.white,
+                  letterSpacing: 1,
+                  color: AppColors.textPrimary,
                 ),
-              ),
             )
                 .animate(controller: _controller)
                 .fadeIn(delay: 400.ms, duration: 600.ms)
@@ -144,11 +137,11 @@ class _SplashScreenState extends State<SplashScreen>
 
             // Tagline
             Text(
-              'Smart Laboratory Management',
+              'Laboratory equipment and access',
               style: TextStyle(
                 fontSize: 16,
                 color: AppColors.textSecondary,
-                letterSpacing: 2,
+                letterSpacing: 0.3,
               ),
             )
                 .animate(controller: _controller)

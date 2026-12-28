@@ -359,7 +359,7 @@ class _AdminDoorControlScreenState extends State<AdminDoorControlScreen> {
                     ? Colors.green.withOpacity(0.2)
                     : _statusMessage.contains('❌')
                         ? Colors.red.withOpacity(0.2)
-                        : Colors.blue.withOpacity(0.2),
+                        : AppColors.neonCyan.withOpacity(0.2),
                 margin: const EdgeInsets.only(bottom: 16),
                 child: Padding(
                   padding: const EdgeInsets.all(12),
@@ -375,7 +375,7 @@ class _AdminDoorControlScreenState extends State<AdminDoorControlScreen> {
                             ? Colors.green
                             : _statusMessage.contains('❌')
                                 ? Colors.red
-                                : Colors.blue,
+                                : AppColors.neonCyan,
                       ),
                       const SizedBox(width: 12),
                       Expanded(

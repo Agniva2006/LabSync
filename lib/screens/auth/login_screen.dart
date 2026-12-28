@@ -7,6 +7,7 @@ import '../../core/constants.dart';
 import '../../widgets/glass_card.dart';
 import '../../services/api_service.dart';
 import '../../core/current_user.dart';
+import '../../widgets/education_backdrop.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -111,8 +112,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(color: AppColors.bgDark),
+      body: EducationBackdrop(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -129,7 +129,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         width: 100,
                         height: 100,
                         errorBuilder: (context, error, stackTrace) {
-                          return const Icon(Icons.hexagon_outlined,
+                          return const Icon(Icons.menu_book_outlined,
                               size: 64, color: AppColors.neonCyan);
                         },
                       )
@@ -137,12 +137,12 @@ class _LoginScreenState extends State<LoginScreen> {
                           .scale(duration: 600.ms, curve: Curves.easeOutBack),
                       const SizedBox(height: 16),
                       Text(
-                        'INDIAN INSTITUTE OF TECHNOLOGY KHARAGPUR',
+                        'IIT KHARAGPUR',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: AppColors.neonCyan,
                           fontSize: 12,
-                          letterSpacing: 2,
+                          letterSpacing: 1,
                           fontWeight: FontWeight.bold,
                         ),
                       ).animate().fade(delay: 400.ms, duration: 800.ms),
@@ -150,20 +150,20 @@ class _LoginScreenState extends State<LoginScreen> {
                       Text(
                         'LABSYNC',
                         style: TextStyle(
-                          fontFamily: 'Rajdhani',
+                          fontFamily: 'Inter',
                           fontSize: 36,
                           fontWeight: FontWeight.w800,
                           color: AppColors.textPrimary,
-                          letterSpacing: 4,
+                          letterSpacing: 1,
                         ),
                       ).animate().fade(duration: 800.ms).slideY(begin: 0.2),
                       const SizedBox(height: 8),
                       Text(
-                        'Smart Laboratory Access & Asset Tracking',
+                        'Laboratory access and equipment records',
                         style: TextStyle(
                           color: AppColors.neonCyan,
                           fontSize: 14,
-                          letterSpacing: 2,
+                          letterSpacing: 0.3,
                           fontWeight: FontWeight.w600,
                         ),
                       ).animate().fade(delay: 400.ms, duration: 800.ms),
@@ -178,11 +178,11 @@ class _LoginScreenState extends State<LoginScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           const Text(
-                            'SIGN IN TO YOUR ACCOUNT',
+                            'Sign in',
                             style: TextStyle(
                               color: AppColors.textSecondary,
-                              fontSize: 12,
-                              letterSpacing: 2,
+                              fontSize: 18,
+                              letterSpacing: 0.2,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
@@ -202,12 +202,12 @@ class _LoginScreenState extends State<LoginScreen> {
                               GestureDetector(
                                 onTap: () => context.go('/register'),
                                 child: const Text(
-                                  'REGISTER',
+                                  'Create account',
                                   style: TextStyle(
                                     color: AppColors.neonCyan,
                                     fontSize: 12,
                                     fontWeight: FontWeight.bold,
-                                    letterSpacing: 1,
+                                    letterSpacing: 0.2,
                                   ),
                                 ),
                               ),

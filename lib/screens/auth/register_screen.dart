@@ -7,6 +7,7 @@ import '../../core/constants.dart';
 import '../../widgets/glass_card.dart';
 import '../../services/api_service.dart';
 import '../../core/current_user.dart';
+import '../../widgets/education_backdrop.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -125,8 +126,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(color: AppColors.bgDark),
+      body: EducationBackdrop(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
@@ -137,31 +137,30 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 children: [
                   Column(
                     children: [
-                      const Icon(Icons.hexagon_outlined,
+                      const Icon(Icons.menu_book_outlined,
                               size: 64, color: AppColors.neonCyan)
                           .animate()
                           .scale(duration: 600.ms, curve: Curves.easeOutBack)
                           .then()
-                          .shimmer(
-                              duration: 2000.ms, color: AppColors.neonCyan),
+                          .fadeIn(duration: 350.ms),
                       const SizedBox(height: 16),
                       Text(
-                        'CREATE ACCOUNT',
+                        'Create account',
                         style: TextStyle(
-                          fontFamily: 'Rajdhani',
+                          fontFamily: 'Inter',
                           fontSize: 32,
                           fontWeight: FontWeight.w800,
                           color: AppColors.textPrimary,
-                          letterSpacing: 4,
+                          letterSpacing: 0.2,
                         ),
                       ).animate().fade(duration: 800.ms).slideY(begin: 0.2),
                       const SizedBox(height: 8),
                       Text(
-                        'Join LabSync System',
+                        'IIT Kharagpur laboratory access',
                         style: TextStyle(
                           color: AppColors.neonCyan,
                           fontSize: 14,
-                          letterSpacing: 2,
+                          letterSpacing: 0.3,
                           fontWeight: FontWeight.w600,
                         ),
                       ).animate().fade(delay: 400.ms, duration: 800.ms),
@@ -176,11 +175,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           const Text(
-                            'USER REGISTRATION',
+                            'Your details',
                             style: TextStyle(
                               color: AppColors.textSecondary,
-                              fontSize: 12,
-                              letterSpacing: 2,
+                              fontSize: 18,
+                              letterSpacing: 0.2,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
@@ -192,7 +191,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             style:
                                 const TextStyle(color: AppColors.textPrimary),
                             decoration: const InputDecoration(
-                              labelText: 'FULL NAME',
+                              labelText: 'Full name',
                               prefixIcon: Icon(Icons.person_outline,
                                   color: AppColors.neonCyan),
                             ),
@@ -214,7 +213,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             style:
                                 const TextStyle(color: AppColors.textPrimary),
                             decoration: const InputDecoration(
-                              labelText: 'DEPARTMENT',
+                              labelText: 'Department',
                               prefixIcon: Icon(Icons.business_outlined,
                                   color: AppColors.neonCyan),
                               hintText: 'e.g., Computer Science',
@@ -247,11 +246,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                     size: 16, color: AppColors.neonCyan),
                                 SizedBox(width: 8),
                                 Text(
-                                  'ACCOUNT TYPE: USER',
+                                  'Account type: User',
                                   style: TextStyle(
                                     color: AppColors.neonCyan,
                                     fontSize: 11,
-                                    letterSpacing: 1.2,
+                                    letterSpacing: 0.2,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
@@ -260,7 +259,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ),
                           const SizedBox(height: 16),
 
-                          const Text('Google verifies your email. Your UIN is assigned automatically.', style: TextStyle(color: AppColors.textSecondary)),
+                          const Text('Use your Google account. Your UIN is assigned after registration.', style: TextStyle(color: AppColors.textSecondary)),
                           const SizedBox(height: 16),
                           // Register Button
                           GoogleButton(busy: _isLoading, onToken: _handleRegister),
@@ -278,12 +277,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               GestureDetector(
                                 onTap: () => context.go('/login'),
                                 child: const Text(
-                                  'LOGIN',
+                                  'Sign in',
                                   style: TextStyle(
                                     color: AppColors.neonCyan,
                                     fontSize: 12,
                                     fontWeight: FontWeight.bold,
-                                    letterSpacing: 1,
+                                    letterSpacing: 0.2,
                                   ),
                                 ),
                               ),
