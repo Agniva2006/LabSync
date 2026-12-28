@@ -376,7 +376,7 @@ router.post('/verify', upload.single('faceImage'), handleMulterError, authentica
 
 // ==================== FACE STATUS ====================
 
-router.get('/status/:userId', deviceAuth.requireDeviceAuth, verifyToken, selfOrAdmin(req => req.params.userId), async (req, res) => {
+router.get('/status/:userId', verifyToken, selfOrAdmin(req => req.params.userId), async (req, res) => {
   try {
     const { userId } = req.params;
     if (!userId) {

@@ -3458,6 +3458,25 @@ void reportEnrollmentFailure(const String &userId, const String &userName, int e
   httpPostJson("/api/esp32/enrollment-failed", body);
 }
 
+void reportFaceEnrollmentFailure(const String &userId, int fingerId, const String &message) {
+  StaticJsonDocument<256> doc;
+  doc["userId"] = userId;
+  doc["fingerId"] = fingerId;
+  doc["message"] = message;
+  String body;
+  serializeJson(doc, body);
+  httpPostJson("/api/esp32/face-enrollment-failed", body, nullptr, 1200, 1800);
+}
+
+void reportFaceEnrollmentStarted(const String &userId, int fingerId) {
+  StaticJsonDocument<192> doc;
+  doc["userId"] = userId;
+  doc["fingerId"] = fingerId;
+  String body;
+  serializeJson(doc, body);
+  httpPostJson("/api/esp32/face-enrollment-started", body, nullptr, 1200, 1800);
+}
+
 bool runFaceRegistrationOnly(const String &userId, const String &userName,
                              const String &role = "user", int fingerId = 0) {
   uiEnrollment = true;
@@ -3468,6 +3487,7 @@ bool runFaceRegistrationOnly(const String &userId, const String &userName,
     tftShowFullScreen("ENROLL FAILED", "Cleanup journal unavailable", COLOR_RED);
     return false;
   }
+  reportFaceEnrollmentStarted(userId, fingerId);
   {
     FaceFingerprintPause pause;
     tftShowFullScreen("ENROLL STEP 2/2", "Waking camera...", COLOR_CYAN);
@@ -3488,10 +3508,12 @@ bool runFaceRegistrationOnly(const String &userId, const String &userName,
                       userName, COLOR_GREEN);
     tftShowStatus("Enrollment completed", "All samples finalized", COLOR_GREEN);
   } else {
-    // Session is invalidated by runLiveFaceSession; a late result cannot unlock.
-    const bool cleaned = discardFingerprintSlot(fingerId);
-    tftShowFullScreen("ENROLL FAILED", cleaned ? "Fingerprint deleted" : "Sensor cleanup pending", COLOR_RED);
-    tftShowStatus("Face enrollment unsuccessful", cleaned ? "Enroll again" : "Cleanup will retry", COLOR_YELLOW);
+    // Keep the fingerprint linked so the user can retry face enrollment by
+    // scanning it again. Access remains blocked until backend face approval.
+    reportFaceEnrollmentFailure(userId, fingerId, "Face capture did not complete; scan the saved fingerprint to retry.");
+    clearCleanupMark(fingerId);
+    tftShowFullScreen("FACE ENROLL FAILED", "Fingerprint saved", COLOR_YELLOW);
+    tftShowStatus("Face enrollment unsuccessful", "Scan finger to retry", COLOR_YELLOW);
     scheduleCoolingFan(FAN_DEFER_MS);
   }
   uiDelay(700);

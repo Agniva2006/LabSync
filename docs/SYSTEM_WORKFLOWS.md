@@ -93,10 +93,10 @@ sequenceDiagram
     API->>DB: Query USERS table for matching fingerprintId
     API-->>DevKit: { found: true, userId: "USR-004", userName: "Milan Samanta" }
 
-    DevKit->>API: POST /api/esp32/fingerprint-verified
-    API->>API: Check Night Lockout rules
-    API->>API: Store pendingFaceAuth state (30s TTL)
-    API-->>DevKit: { success: true, message: "Awaiting face auth" }
+    DevKit->>API: POST /api/esp32/fingerprint-verified (signed)
+    API->>API: Match user, sensor slot, room permission and enrolled face
+    API->>API: Store one-use pendingFaceAuth session (90s TTL)
+    API-->>DevKit: { success: true, authId }
 
     DevKit->>Cam: GET /start (Enable camera feed)
     DevKit->>DevKit: Stream live VGA preview on TFT display
@@ -104,19 +104,17 @@ sequenceDiagram
     DevKit->>Cam: GET /capture (Fetch JPEG frame)
     Cam-->>DevKit: Return JPEG Buffer (VGA 640x480)
 
-    DevKit->>API: POST /api/face/verify (userId, faceImage)
+    DevKit->>API: POST /api/face/verify (signed userId, roomId, authId, faceBox, JPEG digest)
     API->>API: Run 4-Way Auto-Rotation (0°, 180°, 90°, 270°)
     API->>API: SSD MobileNet Face Detection & 68 Landmarks
     API->>API: Extract 128-d vector & compute Euclidean Distance vs stored descriptor
     
     alt Match Valid (Distance < 0.6, e.g. 94.5% Similarity)
-        API->>API: Queue command 'face_unlock' for roomId
         API-->>DevKit: { success: true, similarityPercent: 94.5, box: {...} }
-        DevKit->>DevKit: Trigger 5V Relay (GPIO LOW) for 5000ms
+        DevKit->>DevKit: Trigger relay only after backend approval
         DevKit->>DevKit: Display TFT: "ACCESS GRANTED - Welcome Milan!"
         API->>DB: Log SUCCESS event to ROOM_ACCESS table
     else Mismatch / Timeout
-        API->>API: Queue command 'face_deny' for roomId
         API-->>DevKit: { success: false, similarityPercent: 32.1 }
         DevKit->>DevKit: Display TFT: "ACCESS DENIED - Face Mismatch"
         API->>DB: Log DENIED event to ROOM_ACCESS table
@@ -129,7 +127,7 @@ sequenceDiagram
 
 ## 3. Auto-Rotation & Face Recognition Pipeline
 
-Incoming camera frames from ESP32-CAM or Mobile/Web clients are processed through our multi-stage biometric pipeline in `backend/services/faceService.js`:
+Incoming ESP32-CAM frames are processed through the multi-stage biometric pipeline in `backend/services/faceService.js`:
 
 ```
 ┌─────────────────────────────┐
@@ -167,9 +165,9 @@ Incoming camera frames from ESP32-CAM or Mobile/Web clients are processed throug
 
 ### 1. In-Memory Command & Status Queues (`sharedState.js`)
 To eliminate Google Sheets API rate-limit quota exhaustion during frequent 3-second hardware polling, all active commands, pending face states, and device heartbeats operate strictly in-memory:
-- `pendingCommands`: Map of `roomId` $\rightarrow$ active commands (`enroll`, `face_unlock`, `face_deny`).
+- `pendingCommands`: Map of `roomId` $\rightarrow$ acknowledged admin/device commands (`unlock`, enrollment, fingerprint cleanup).
 - `enrollmentStatus`: Map of `userId` $\rightarrow$ active enrollment progress/completion.
-- `pendingFaceAuth`: Map of `roomId` $\rightarrow$ dual auth state with 30-second TTL expiration.
+- `pendingFaceAuth`: Map of `roomId` $\rightarrow$ one-use fingerprint session, bound to user and device, with a 90-second default TTL.
 
 ### 2. Network Resilience & Auto-Discovery
 - **mDNS Auto-Discovery**: ESP32 client resolves `esp32cam.local` dynamically over mDNS.

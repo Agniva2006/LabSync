@@ -204,11 +204,16 @@ app.get('/api/face/storage-health', async (req, res) => {
 app.get('/api/wake', (req, res) => res.json({ success: true, message: 'Server awake', timestamp: new Date().toISOString() }));
 app.use('/api/auth', authLimiter, authRoutes);
 
-// Hardware routes. Every endpoint requires a valid device HMAC signature.
-// This was previously mounted with no authentication at all, which meant any
-// host that could reach the server could queue an unlock command, enrol a face
-// for an arbitrary userId, or wipe the biometric database.
-app.use('/api/esp32', deviceAuth.verifyDeviceSignature, esp32Routes);
+// The ESP32 uses HMAC; authenticated admins use the same API for commands and
+// enrollment status from Flutter. Admin requests still cannot masquerade as a
+// device because biometric transaction handlers explicitly require req.device.
+function authenticateEsp32Api(req, res, next) {
+  const hasDeviceHeaders = req.headers['x-device-id'] || req.headers['x-device-ts'] ||
+    req.headers['x-device-nonce'] || req.headers['x-device-sig'];
+  if (hasDeviceHeaders) return deviceAuth.verifyDeviceSignature(req, res, next);
+  return verifyToken(req, res, () => verifyAdmin(req, res, next));
+}
+app.use('/api/esp32', authenticateEsp32Api, esp32Routes);
 
 // Authenticate the camera before applying its per-device upload quota. This
 // route then passes through globalLimiter, which skips only authenticated

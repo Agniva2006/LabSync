@@ -80,16 +80,18 @@ D2. GET /api/esp32/user-by-finger/<slot> [SIGNED]
     → response {found, userId, userName, role, faceEnrolled}
 D3. TFT: "IDENTIFIED: Milan"
 D4. POST /api/esp32/fingerprint-verified [SIGNED]
-    → opens 50s pendingFaceAuth window for this room
-    → logs ROOM_ACCESS status=PENDING_FACE
+    → validates user, exact fingerprint slot, authorized room and enrolled face
+    → opens a one-use pendingFaceAuth session (90s default TTL)
+    → returns authId and logs ROOM_ACCESS status=PENDING_FACE
 D5. Camera wakes, frame every 900ms → POST /api/face/verify (multipart JPEG) [SIGNED]
+    → includes the authId returned by D4 in both the multipart fields and HMAC
     → detectFace() budget-aware (224→160→180°→SSD fallback)
     → Euclidean distance vs stored 128-d descriptor
     → d ≤ 0.70 → MATCH; 0.70–0.80 → marginal (retry)
     → liveness advisory check → final decision
-D6. If MATCH → backend queues face_unlock for this room → ESP32 sees it
-D7. Relay GPIO 26 HIGH for 5s → door opens → TFT "WELCOME Milan!"
-D8. POST /api/room-access logs GRANTED with distance/similarity/time
+D6. If MATCH → backend consumes authId and replies success
+D7. Controller opens relay only after receiving the successful reply
+D8. Backend logs GRANTED or DENIED with distance/similarity/time
 ```
 
 ### Phase E — User Deletion (Flutter admin → /api/admin/users/delete)

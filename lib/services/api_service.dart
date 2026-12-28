@@ -668,6 +668,9 @@ class ApiService {
           'error': data['error'] ?? '',
           'details': data['details'] ?? '',
           'fingerprintId': data['fingerprintId'] ?? 0,
+          'faceEnrolled': data['faceEnrolled'] ?? false,
+          'faceEnrollmentFailed': data['faceEnrollmentFailed'] ?? false,
+          'faceEnrollmentError': data['faceEnrollmentError'] ?? '',
         };
       } else {
         return {'success': false, 'enrolled': false, 'failed': false};
@@ -1457,7 +1460,9 @@ class ApiService {
     }
   }
 
-  // ==================== DUAL AUTHENTICATION ====================
+  // ==================== LEGACY DUAL AUTHENTICATION ====================
+  // The backend rejects client-asserted fingerprint results. Complete access
+  // verification at the ESP32 terminal instead.
 
   Future<Map<String, dynamic>> dualAuthVerify({
     required String userId,
@@ -1572,12 +1577,12 @@ class ApiService {
     }
   }
 
-  // ==================== FACE VERIFICATION (HARDWARE TERMINAL VERIFICATION) ====================
+  // ==================== LEGACY MOBILE FACE UPLOAD ====================
 
   Future<Map<String, dynamic>> verifyFace({
     required String userId,
     required Uint8List imageBytes,
-    String? roomId, // Pass roomId so backend sends face_unlock command to ESP32
+    String? roomId,
   }) async {
     final url = Uri.parse('$baseUrl/face/verify');
     print('📡 Verifying face for user: $userId (room: ${roomId ?? "none"})');

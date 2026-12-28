@@ -26,10 +26,13 @@ class _EnrollFingerprintScreenState extends State<EnrollFingerprintScreen> {
   String _status = 'Ready to enroll';
   bool _isEnrolling = false;
   bool _enrollmentComplete = false;
+  bool _fingerprintLinked = false;
 
   Future<void> _startEnrollment() async {
     setState(() {
       _isEnrolling = true;
+      _enrollmentComplete = false;
+      _fingerprintLinked = false;
       _status = 'Sending enrollment command to ESP32...';
     });
 
@@ -69,29 +72,45 @@ class _EnrollFingerprintScreenState extends State<EnrollFingerprintScreen> {
 
   Future<void> _pollEnrollmentStatus() async {
     int attempts = 0;
-    const maxAttempts = 30; // 30 seconds max
+    const maxAttempts = 60; // Two-second polling allows a 120-second full biometric enrollment.
 
     while (attempts < maxAttempts && mounted) {
-      await Future.delayed(const Duration(seconds: 1));
+      await Future.delayed(const Duration(seconds: 2));
       attempts++;
 
       try {
         final status = await _apiService.getEnrollmentStatus(widget.userId);
-
         if (status['success'] == true) {
-          if (status['enrolled'] == true) {
+          if (status['enrolled'] == true && status['faceEnrolled'] == true) {
             setState(() {
               _enrollmentComplete = true;
               _isEnrolling = false;
-              _status = '✅ ✅ ✅ ENROLLMENT SUCCESSFUL!\n\n'
+              _status = 'ENROLLMENT SUCCESSFUL!\n\n'
                   'Fingerprint ID: ${status['fingerprintId']}\n'
-                  'User can now use the door!';
+                  'Fingerprint and face are ready for room access.';
             });
             return;
+          }
+          if (status['enrolled'] == true) {
+            _fingerprintLinked = true;
+            if (status['faceEnrollmentFailed'] == true) {
+              setState(() {
+                _isEnrolling = false;
+                _status = 'Fingerprint ID: ${status['fingerprintId']} is saved, but face enrollment failed.\n\n'
+                    '${status['faceEnrollmentError']}\n'
+                    'Scan this fingerprint at the terminal to retry face enrollment.';
+              });
+              return;
+            }
+            setState(() {
+              _status = 'Fingerprint ID: ${status['fingerprintId']} is saved.\n\n'
+                  'Complete face enrollment at the ESP32 camera terminal. '
+                  'Access stays disabled until face enrollment succeeds.';
+            });
           } else if (status['failed'] == true) {
             setState(() {
               _isEnrolling = false;
-              _status = '❌ ENROLLMENT FAILED!\n\n'
+              _status = 'ENROLLMENT FAILED!\n\n'
                   'Error: ${status['error']}\n'
                   'Details: ${status['details']}\n\n'
                   'Please try again.';
@@ -103,19 +122,22 @@ class _EnrollFingerprintScreenState extends State<EnrollFingerprintScreen> {
         print('Poll error: $e');
       }
 
-      setState(() {
-        _status = '⏳ Waiting for user to place finger... (${attempts}s)';
-      });
+      if (!_fingerprintLinked) {
+        setState(() {
+          _status = 'Waiting for user to place finger... (${attempts}s)';
+        });
+      }
     }
 
     if (!_enrollmentComplete && mounted) {
       setState(() {
-        _status = '❌ Enrollment timed out. Try again.';
+        _status = _fingerprintLinked
+            ? 'Fingerprint is saved, but face enrollment is not confirmed. Scan this fingerprint at the terminal to retry face enrollment.'
+            : 'Enrollment timed out. Try again.';
         _isEnrolling = false;
       });
     }
   }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(

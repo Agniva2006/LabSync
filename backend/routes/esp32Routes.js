@@ -8,6 +8,18 @@ const faceService = require('../services/faceService');
 
 const { pendingCommands, deviceStatus, enrollmentStatus, pendingFaceAuth, cameraRegistry, heartbeatCounters, stateSize, PENDING_FACE_AUTH_TTL_MS } = require('../services/sharedState');
 
+function userCanAccessRoom(user, roomId) {
+  if (String(user?.role || '').toLowerCase() === 'admin') return true;
+  const rooms = Array.isArray(user?.authorizedRooms)
+    ? user.authorizedRooms
+    : String(user?.authorizedRooms || '').split(',');
+  const target = String(roomId).trim().toLowerCase();
+  return rooms.some(room => {
+    const value = String(room).trim().toLowerCase();
+    return value === '*' || value === 'all' || value === target;
+  });
+}
+
 // ==================== DUAL AUTH — STEP 1: FINGERPRINT VERIFIED ====================
 // Called by ESP32 DevKit after fingerSearch() succeeds
 router.post('/fingerprint-verified', async (req, res) => {
@@ -23,12 +35,19 @@ router.post('/fingerprint-verified', async (req, res) => {
 
     await faceService.initialize();
     const normalizedUserId = String(userId).trim().toLowerCase();
-    const user = faceService.faceDatabase.get(userId) || faceService.faceDatabase.get(normalizedUserId);
+    const users = await getSheetData('USERS', { required: true });
+    const user = users.find(row => String(row.userid || row.userId || '').trim().toLowerCase() === normalizedUserId);
     if (!user || String(user.fingerprintId || '').trim() !== String(fingerId).trim()) {
       return res.status(403).json({ success: false, message: 'Fingerprint slot is not linked to this user.' });
     }
-    if (!faceService.isUserEnrolled(userId)) {
+    if (String(user.faceStatus || '').trim().toUpperCase() !== 'ENROLLED' || !faceService.isUserEnrolled(userId)) {
       return res.status(409).json({ success: false, message: 'No enrolled face is available for this user.' });
+    }
+    if (!userCanAccessRoom({
+      role: user.role,
+      authorizedRooms: user.authorized_rooms || user.authorizedRooms || '',
+    }, roomId)) {
+      return res.status(403).json({ success: false, message: 'User is not authorized for this room.' });
     }
 
     console.log(`\n============================================================`);
@@ -458,6 +477,7 @@ router.post('/enrollment-complete', async (req, res) => {
       userName,
       role: user.role || 'user',
       faceEnrolled: isFaceEnrolled,
+      faceEnrollmentFailed: false,
       faceEnrolledAt: isFaceEnrolled ? (existingStatus?.faceEnrolledAt || new Date().toISOString()) : null,
     });
 
@@ -501,7 +521,9 @@ router.post('/enrollment-complete', async (req, res) => {
     await createNotification(
       userId,
       '🖐️ Fingerprint Enrolled',
-      `Your fingerprint (ID: ${fingerId}) has been enrolled successfully. You can now use it to access authorized rooms.`,
+      isFaceEnrolled
+        ? `Your fingerprint (ID: ${fingerId}) is linked and face verification is enrolled. You can access authorized rooms.`
+        : `Your fingerprint (ID: ${fingerId}) is linked. Complete face enrollment at the ESP32 terminal before door access.`,
       'success'
     );
 
@@ -533,6 +555,41 @@ router.post('/enrollment-failed', async (req, res) => {
     console.error('❌ enrollment-failed error:', err);
     res.status(500).json({ success: false, message: err.message });
   }
+});
+
+router.post('/face-enrollment-failed', (req, res) => {
+  const { userId, fingerId, message } = req.body || {};
+  if (!userId || fingerId === undefined) {
+    return res.status(400).json({ success: false, message: 'userId and fingerId required' });
+  }
+  const current = enrollmentStatus.get(userId) || {};
+  enrollmentStatus.set(userId, {
+    ...current,
+    completed: true,
+    fingerprintId: fingerId,
+    faceEnrolled: faceService.isUserEnrolled(userId),
+    faceEnrollmentFailed: true,
+    faceEnrollmentError: message || 'Face enrollment did not complete',
+    faceEnrollmentFailedAt: new Date().toISOString(),
+  });
+  res.json({ success: true });
+});
+
+router.post('/face-enrollment-started', (req, res) => {
+  const { userId, fingerId } = req.body || {};
+  if (!userId || fingerId === undefined) {
+    return res.status(400).json({ success: false, message: 'userId and fingerId required' });
+  }
+  const current = enrollmentStatus.get(userId) || {};
+  enrollmentStatus.set(userId, {
+    ...current,
+    completed: true,
+    fingerprintId: fingerId,
+    faceEnrolled: faceService.isUserEnrolled(userId),
+    faceEnrollmentFailed: false,
+    faceEnrollmentError: '',
+  });
+  res.json({ success: true });
 });
 
 // ==================== HEARTBEAT (ESP32 posts every 30s) ====================
@@ -596,15 +653,21 @@ router.get(['/status', '/status/:roomId'], (req, res) => {
 
 // ==================== ENROLLMENT STATUS POLL ====================
 // Now includes face enrollment status alongside fingerprint
-router.get('/enrollment-status/:userId', (req, res) => {
+router.get('/enrollment-status/:userId', async (req, res) => {
   const { userId } = req.params;
   const status = enrollmentStatus.get(userId);
+  const normalizedUserId = String(userId).trim().toLowerCase();
+  const users = await getSheetData('USERS');
+  const user = users.find(row => String(row.userid || row.userId || '').trim().toLowerCase() === normalizedUserId);
+  const sheetFingerprintId = String(user?.fingerprintid || user?.fingerprintId || '').trim();
 
   // Also check live face enrollment status from faceService
-  const faceEnrolled = faceService.isUserEnrolled(userId);
+  const faceEnrolled = faceService.isUserEnrolled(userId) ||
+    (String(user?.facestatus || user?.faceStatus || '').trim().toUpperCase() === 'ENROLLED' &&
+      String(user?.facedescriptor || user?.faceDescriptor || '').trim().length > 20);
 
   if (status) {
-    if (status.failed) {
+    if (status.failed && !sheetFingerprintId) {
       return res.json({
         success: true,
         enrolled: false,
@@ -614,19 +677,28 @@ router.get('/enrollment-status/:userId', (req, res) => {
         faceEnrolled: faceEnrolled,
       });
     }
-    if (status.completed) {
+    if (status.completed || sheetFingerprintId) {
       return res.json({
         success: true,
         enrolled: true,
         failed: false,
-        fingerprintId: status.fingerprintId,
+        fingerprintId: status.fingerprintId || sheetFingerprintId,
         enrolledAt: status.enrolledAt,
         faceEnrolled: faceEnrolled || status.faceEnrolled || false,
+        faceEnrollmentFailed: status.faceEnrollmentFailed || false,
+        faceEnrollmentError: status.faceEnrollmentError || '',
         faceEnrolledAt: status.faceEnrolledAt || null,
       });
     }
   }
-  res.json({ success: true, enrolled: false, failed: false, faceEnrolled: faceEnrolled });
+  res.json({
+    success: true,
+    enrolled: Boolean(sheetFingerprintId),
+    failed: false,
+    fingerprintId: sheetFingerprintId,
+    faceEnrolled,
+    faceEnrollmentFailed: false,
+  });
 });
 
 // ==================== DYNAMIC CAMERA IP REGISTRY ====================
