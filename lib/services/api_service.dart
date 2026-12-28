@@ -91,7 +91,11 @@ class ApiService {
   Future<void> clearToken() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.clear();
+      await prefs.remove(AppConstants.tokenKey);
+      await prefs.remove(AppConstants.userIdKey);
+      await prefs.remove(AppConstants.userNameKey);
+      await prefs.remove(AppConstants.userEmailKey);
+      await prefs.remove(AppConstants.userRoleKey);
       print('✅ Token cleared successfully');
     } catch (e) {
       print('❌ Error clearing token: $e');

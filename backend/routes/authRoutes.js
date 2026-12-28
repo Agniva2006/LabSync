@@ -32,7 +32,10 @@ async function verifyGoogle(req, res, next) {
         (!email.endsWith('@gmail.com') && !claims.hd)) throw new Error();
     req.googleEmail = email;
     req.googleSubject = claims.sub;
-  } catch {
+  } catch (error) {
+    // Never log the submitted ID token; a short error code helps diagnose an
+    // audience/package configuration mismatch from Cloud Run logs.
+    console.warn(`[AUTH][GOOGLE] ID token rejected (${error?.code || error?.name || 'verification_error'}).`);
     return res.status(401).json({ success: false, message: 'Use a verified Gmail or Google Workspace account.' });
   }
   next();

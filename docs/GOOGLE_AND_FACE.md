@@ -7,9 +7,9 @@ Use [Cloud Run metrics](https://console.cloud.google.com/run/detail/asia-south1/
 
 ## Google accounts
 
-1. In one Google Cloud project, configure the OAuth consent screen and a Web application client. Add test accounts if the consent screen is in testing. For Flutter web, register the exact JavaScript origin including the port.
-2. For Android, add a separate Android OAuth client for com.labsync.iitkgp and the SHA-1 of each signing certificate used. The APK workflow displays the signing SHA-1 in the run summary. Register that exact APK certificate. The current build uses debug signing, so a fresh runner can produce a different certificate. Use a stable signing key for distribution.
-3. Flutter and the backend default to the LabSync Web client ID. To override it, set GOOGLE_WEB_CLIENT_ID in both the backend environment and Flutter build (GitHub Actions repository variable for CI). No OAuth client secret belongs in the app. Google Sheets still needs its own service account.
+1. In one Google Cloud project, configure the OAuth consent screen and a Web application client. Add test accounts if the consent screen is in testing. For Flutter web, register the exact JavaScript origin including the port. Keep the client ID in `web/index.html` and the Flutter build setting aligned.
+2. For Android, add a separate Android OAuth client for `com.labsync.iitkgp` and the SHA-1 of the signing certificate. For a stable CI APK, add GitHub Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Register the SHA-1 of that upload key in the Android OAuth client. Without those secrets CI falls back to a debug-signed APK, whose certificate may change between runners.
+3. Flutter and the backend default to the LabSync Web client ID. To override it, update `web/index.html`, the Cloud Run `GOOGLE_WEB_CLIENT_ID` value, and the Flutter build setting (GitHub Actions repository variable for CI) together. No OAuth client secret belongs in the app. Google Sheets still needs its own service account.
 4. For iOS, register the Runner bundle ID, set the Xcode build setting GOOGLE_REVERSED_CLIENT_ID to its reversed client ID and also pass --dart-define=GOOGLE_IOS_CLIENT_ID=YOUR_IOS_ID.
 
 ~~~sh

@@ -111,19 +111,24 @@ async function main() {
   require('../services/gcsPhotoService').archiveFaceImage = async () => {};
   const hardware = express();
   hardware.use('/api/face', require('../routes/faceRoutes'));
+  const { pendingFaceAuth } = require('../services/sharedState');
   const listener = hardware.listen(0, '127.0.0.1');
   await new Promise(resolve => listener.once('listening', resolve));
   async function upload(route, fields) {
     const path = '/api/face/' + route;
     const room = route === 'verify' ? 'test-room' : '';
+    const authId = route === 'verify' ? 'offline-face-session' : '';
     const form = new FormData();
     form.append('faceBox', fields);
     form.append('userId', 'test');
     if (room) form.append('roomId', room);
+    if (authId) form.append('authId', authId);
     form.append('faceImage', new Blob([frame], { type: 'image/jpeg' }), 'face.jpg');
     const ts = String(Date.now()), nonce = crypto.randomUUID();
     const digest = crypto.createHash('sha256').update(frame).digest('hex');
-    const body = ['test', room, box, digest].join('\n');
+    const body = route === 'verify'
+      ? ['test', room, authId, box, digest].join('\n')
+      : ['test', room, box, digest].join('\n');
     const sig = require('../middleware/deviceAuth').computeSignature('offline-device-key', 'POST', path, ts, nonce, body);
     return fetch('http://127.0.0.1:' + listener.address().port + path, {
       method: 'POST', body: form, headers: { 'X-Device-Id': 'tester', 'X-Device-Ts': ts,
@@ -133,6 +138,10 @@ async function main() {
   try {
     assert.equal((await upload('enroll-hardware', box + '0')).status, 401);
     assert.equal((await (await upload('enroll-hardware', box)).json()).finalized, true);
+    pendingFaceAuth.set('test-room', {
+      authId: 'offline-face-session', userId: 'test', deviceId: 'tester',
+      timestamp: Date.now(), status: 'PENDING_FACE',
+    });
     assert.equal((await (await upload('verify', box)).json()).success, true);
   } finally {
     listener.close();

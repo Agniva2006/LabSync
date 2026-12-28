@@ -8,6 +8,11 @@ on:
       - '.github/workflows/build-apk.yaml'
       - 'android/gradle/wrapper/gradle-wrapper.properties'
       - 'android/settings.gradle'
+      - 'android/app/build.gradle'
+      - 'android/app/src/main/AndroidManifest.xml'
+      - 'web/index.html'
+      - 'backend/routes/authRoutes.js'
+      - 'backend/scripts/check_auth_face.js'
       - 'lib/**'
       - 'pubspec.yaml'
 
@@ -40,9 +45,28 @@ jobs:
           npm ci --no-audit --no-fund
           node scripts/check_auth_face.js
 
+      - name: Prepare stable Android upload key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
+            if [[ -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+              echo "Android keystore secrets are incomplete."
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-key.jks
+          fi
+
       - name: Build APK
         env:
           GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
+          ANDROID_KEYSTORE_FILE: app/upload-key.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           args=()
           if [[ -n "$GOOGLE_WEB_CLIENT_ID" ]]; then

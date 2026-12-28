@@ -27,6 +27,7 @@ backend/*.log
 **/android/captures/
 **/android/app/build/
 **/android/app/release/
+android/app/upload-key.jks
 *.apk
 *.aab
 

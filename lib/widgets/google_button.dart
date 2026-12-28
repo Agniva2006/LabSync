@@ -42,16 +42,16 @@ class _GoogleButtonState extends State<GoogleButton> {
       if (kIsWeb) {
         subscription = GoogleSignIn.instance.authenticationEvents.listen((event) {
           if (event is GoogleSignInAuthenticationEventSignIn) accept(event.user);
-        }, onError: (_) => failed());
+        }, onError: (_) => failed('Google sign-in connection failed. Check the OAuth client ID and authorized web origin.'));
       }
       setState(() => ready = true);
     } catch (_) {
-      failed();
+      failed('Google sign-in could not initialize. Check the platform OAuth configuration.');
     }
   }
 
-  void failed() {
-    if (mounted) setState(() => error = 'Google sign-in failed. Check your account and try again.');
+  void failed([String message = 'Google sign-in failed. Check your account and try again.']) {
+    if (mounted) setState(() => error = message);
   }
 
   void accept(GoogleSignInAccount account) {
@@ -70,7 +70,9 @@ class _GoogleButtonState extends State<GoogleButton> {
     try {
       accept(await GoogleSignIn.instance.authenticate());
     } on GoogleSignInException catch (e) {
-      if (e.code != GoogleSignInExceptionCode.canceled) failed();
+      if (e.code != GoogleSignInExceptionCode.canceled) {
+        failed('Google sign-in failed (${e.code}). Check the app OAuth client and signing SHA-1.');
+      }
     } catch (_) {
       failed();
     } finally {
